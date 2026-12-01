@@ -28,7 +28,7 @@ async function create() {
     <p v-if="!store.rooms.length" class="muted">Belum ada ruangan.</p>
     <NuxtLink v-for="r in store.rooms" :key="r.code" :to="`/admin/${r.code}`" class="card wide room">
       <div class="row spread">
-        <div><b>{{ r.name }}</b><div class="muted">{{ PHASE[r.phase] }} · {{ r.total }} soal · {{ r.players }} peserta</div></div>
+        <div><b>{{ r.name }}</b><div class="muted">{{ PHASE[r.phase] }} · {{ r.total }} soal · {{ r.online }}/{{ r.players }} peserta online</div></div>
         <div class="code">{{ r.code }}</div>
       </div>
     </NuxtLink>

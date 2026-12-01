@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS players (
   joined_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (room_code, nrp)
 );
+ALTER TABLE players ADD COLUMN IF NOT EXISTS online_at timestamptz;
 CREATE TABLE IF NOT EXISTS game_results (
   id serial PRIMARY KEY,
   room_code text NOT NULL,
@@ -61,6 +62,28 @@ async function init() {
   if (!pool) throw new Error('DATABASE_URL belum di-set');
   await q(SCHEMA);
   await listen();
+  setInterval(() => heartbeat().catch(e => console.error('heartbeat gagal:', e.message)), HEARTBEAT_MS);
+}
+
+// ---------- Status online ----------
+// Tiap instance memperbarui online_at peserta yang tersambung ke instance itu.
+// Peserta dianggap online bila online_at < ONLINE_TTL lalu (instance mati = otomatis offline).
+const HEARTBEAT_MS = 10_000;
+const ONLINE_TTL = '25 seconds';
+
+async function heartbeat() {
+  const local = [...peers.values()].filter(d => d.code && d.nrp);
+  if (local.length) {
+    await q(`UPDATE players SET online_at = now()
+      WHERE (room_code, nrp) IN (SELECT * FROM unnest($1::text[], $2::text[]))`, [local.map(d => d.code), local.map(d => d.nrp)]);
+  }
+  // Muat ulang room yang dipakai; kirim hanya bila status online ada yang berubah.
+  for (const [code, old] of cache) {
+    if (!usesRoom(code)) { cache.delete(code); continue; }
+    const sig = e => e.players.map(p => p.nrp + p.online).join();
+    const e = await load(code);
+    if (e && sig(e) !== sig(old)) pushRoom(e);
+  }
 }
 
 async function listen() {
@@ -92,7 +115,8 @@ const ROOM_COLS = `code, name, questions, phase, idx, results,
 async function load(code) {
   const [room] = await q(`SELECT ${ROOM_COLS} FROM rooms WHERE code = $1`, [code]);
   if (!room) { cache.delete(code); clearTimeout(timers.get(code)); return null; }
-  const players = await q('SELECT nrp, name, grp AS "group" FROM players WHERE room_code = $1 ORDER BY joined_at', [code]);
+  const players = await q(`SELECT nrp, name, grp AS "group", coalesce(online_at > now() - interval '${ONLINE_TTL}', false) AS online
+    FROM players WHERE room_code = $1 ORDER BY joined_at`, [code]);
   const entry = { room, players };
   cache.set(code, entry);
   schedule(room);
@@ -132,7 +156,8 @@ function pushRoom(entry) {
   sendWhere(d => d.admin && d.watch === entry.room.code, 'roomState', { state });
 }
 
-const roomList = () => q(`SELECT r.code, r.name, r.phase, jsonb_array_length(r.questions) AS total, count(p.nrp)::int AS players
+const roomList = () => q(`SELECT r.code, r.name, r.phase, jsonb_array_length(r.questions) AS total, count(p.nrp)::int AS players,
+    count(p.nrp) FILTER (WHERE p.online_at > now() - interval '${ONLINE_TTL}')::int AS online
   FROM rooms r LEFT JOIN players p ON p.room_code = r.code GROUP BY r.code ORDER BY r.created_at`);
 const history = code => q(`SELECT id, room_name, results, finished_at FROM game_results
   WHERE room_code = $1 ORDER BY finished_at DESC LIMIT 50`, [code]);
@@ -212,8 +237,8 @@ const handlers = {
     if (!entry) return reply(peer, m, { ok: false, error: 'Kode ruangan tidak ditemukan.' });
     const existing = entry.players.some(p => p.nrp === nrp);
     if (!existing && entry.room.phase !== 'lobby') return reply(peer, m, { ok: false, error: 'Game di ruangan ini sudah dimulai.' });
-    await q(`INSERT INTO players (room_code, nrp, name, grp) VALUES ($1, $2, $3, $4)
-      ON CONFLICT (room_code, nrp) DO UPDATE SET name = EXCLUDED.name, grp = EXCLUDED.grp`, [code, nrp, name, group]);
+    await q(`INSERT INTO players (room_code, nrp, name, grp, online_at) VALUES ($1, $2, $3, $4, now())
+      ON CONFLICT (room_code, nrp) DO UPDATE SET name = EXCLUDED.name, grp = EXCLUDED.grp, online_at = now()`, [code, nrp, name, group]);
     Object.assign(d, { code, nrp });
     reply(peer, m, { ok: true, me: { name, nrp, group } });
     send(peer, 'state', { state: snapshot(entry) });
@@ -337,8 +362,17 @@ export async function onMessage(peer, text) {
   }
 }
 
-export function onClose(peer) {
+export async function onClose(peer) {
   const d = peers.get(peer);
   clearTimeout(d?.progressTimer);
   peers.delete(peer);
+  // Langsung tandai offline, kecuali peserta yang sama masih tersambung lewat koneksi lain di instance ini.
+  if (!d?.code || !d.nrp || [...peers.values()].some(x => x.code === d.code && x.nrp === d.nrp)) return;
+  try {
+    await ensureReady();
+    await q('UPDATE players SET online_at = NULL WHERE room_code = $1 AND nrp = $2', [d.code, d.nrp]);
+    await notify({ t: 'room', code: d.code });
+  } catch (e) {
+    console.error('gagal menandai offline:', e.message);
+  }
 }

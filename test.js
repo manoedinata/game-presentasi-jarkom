@@ -76,6 +76,13 @@ try {
   await new Promise(r => setTimeout(r, 300)); // riwayat disimpan async
   const { history } = await admin.req('admin:watch', { code });
   assert.strictEqual(history.length, 1);
+  assert.ok(fin.players.every(p => p.online), 'semua peserta online');
+  // Budi putus -> admin (instance lain) melihat Budi offline.
+  B.ws.close();
+  let st;
+  do st = await admin.wait('finished'); while (st.players.find(p => p.nrp === '5025211002').online);
+  assert.strictEqual(st.players.find(p => p.nrp === '5025211002').online, false);
+  assert.strictEqual(st.players.find(p => p.nrp === '5025211001').online, true);
   await admin.req('admin:deleteRoom', { code: code2 });
   assert.strictEqual((await A.req('join', { code: code2, name: 'X', nrp: '9', group: '1' })).ok, false);
   console.log('OK');

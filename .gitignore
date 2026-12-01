@@ -4,3 +4,5 @@ node_modules
 .env
 rooms.json
 rooms-history.json
+.vercel
+.env*
