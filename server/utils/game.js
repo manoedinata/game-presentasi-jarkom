@@ -214,7 +214,7 @@ const handlers = {
     const group = String(m.group || '').trim().slice(0, 10);
     if (!name || !/^\d+$/.test(nrp) || !group) return reply(peer, m, { ok: false, error: 'Nama, NRP (angka) dan nomor kelompok wajib diisi.' });
     const entry = /^\d{4}$/.test(code) && await load(code);
-    if (!entry) return reply(peer, m, { ok: false, error: 'Kode ruangan tidak ditemukan.' });
+    if (!entry) return reply(peer, m, { ok: false, noRoom: true, error: 'Kode ruangan tidak ditemukan.' });
     const existing = entry.players.some(p => p.nrp === nrp);
     if (!existing && entry.room.phase !== 'lobby') return reply(peer, m, { ok: false, error: 'Game di ruangan ini sudah dimulai.' });
     await q(`INSERT INTO players (room_code, nrp, name, grp, online_at) VALUES ($1, $2, $3, $4, now())
@@ -222,6 +222,17 @@ const handlers = {
     Object.assign(d, { code, nrp });
     reply(peer, m, { ok: true, me: { name, nrp, group } });
     send(peer, 'state', { state: snapshot(entry) });
+    await notify({ t: 'room', code });
+  },
+
+  // Peserta keluar: di lobby dihapus dari daftar, saat game berjalan hanya jadi offline (bisa masuk lagi).
+  async leave(peer, d) {
+    const { code, nrp } = d;
+    if (!code) return;
+    d.code = d.nrp = undefined;
+    await q(`DELETE FROM players p USING rooms r
+      WHERE p.room_code = $1 AND p.nrp = $2 AND r.code = p.room_code AND r.phase = 'lobby'`, [code, nrp]);
+    await q('UPDATE players SET online_at = NULL WHERE room_code = $1 AND nrp = $2', [code, nrp]);
     await notify({ t: 'room', code });
   },
 

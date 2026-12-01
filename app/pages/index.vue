@@ -1,5 +1,5 @@
 <script setup>
-const { store, join, checkRoom, adminLogin } = useGame();
+const { store, join, checkRoom, setPendingRoom, adminLogin } = useGame();
 const code = ref('');
 const form = reactive({ name: '', nrp: '', group: '' });
 const busy = ref(false);
@@ -18,11 +18,12 @@ async function submitJoin() {
   await join({ code: store.pendingRoom.code, ...form });
   busy.value = false;
 }
-function back() { store.pendingRoom = null; store.joinError = ''; }
+function back() { setPendingRoom(null); store.joinError = ''; }
 </script>
 
 <template>
-  <section class="screen">
+  <!-- Sudah pernah masuk: tunggu masuk ulang otomatis, tanpa menampilkan form. -->
+  <section v-if="!store.me" class="screen">
     <h1>{{ store.pendingRoom ? store.pendingRoom.gameName : 'Masuk Ruangan' }}</h1>
 
     <!-- Langkah 1: kode ruangan -->

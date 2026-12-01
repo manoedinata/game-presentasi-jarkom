@@ -3,7 +3,7 @@ const store = reactive({
   // Peserta
   state: null, // snapshot room yang diikuti
   me: null, // { name, nrp, group, code }
-  pendingRoom: null, // { code, gameName } setelah kode ruangan valid (langkah 1 login)
+  pendingRoom: null, // { code, gameName } setelah kode ruangan valid (langkah 1 login), disimpan di localStorage
   joinError: '',
   // Admin
   admin: null, // { urls } setelah login
@@ -78,13 +78,27 @@ function request(type, data = {}) {
 async function join(data) {
   const res = await request('join', data);
   if (res.ok) { store.joinError = ''; setMe({ ...res.me, code: data.code }); }
-  else { store.joinError = res.error; setMe(null); }
+  else { store.joinError = res.error; setMe(null); if (res.noRoom) setPendingRoom(null); }
+}
+
+function setPendingRoom(room) {
+  store.pendingRoom = room;
+  if (room) localStorage.setItem('room', JSON.stringify(room));
+  else localStorage.removeItem('room');
 }
 
 async function checkRoom(code) {
   const res = await request('checkRoom', { code });
   store.joinError = res.ok ? '' : res.error;
-  store.pendingRoom = res.ok ? { code: res.code, gameName: res.gameName, started: res.started } : null;
+  setPendingRoom(res.ok ? { code: res.code, gameName: res.gameName, started: res.started } : null);
+}
+
+// Keluar dari ruangan agar bisa memilih ruangan lain.
+function logout() {
+  send('leave');
+  setMe(null);
+  setPendingRoom(null);
+  store.joinError = '';
 }
 
 async function adminLogin(pass) {
@@ -115,8 +129,9 @@ export function useGame() {
   if (!ws && import.meta.client) {
     loading = useLoadingIndicator();
     store.me = JSON.parse(localStorage.getItem('me') || 'null');
+    store.pendingRoom = JSON.parse(localStorage.getItem('room') || 'null');
     store.adminPending = !!sessionStorage.getItem('adminPass') && isAdminPage();
     connect();
   }
-  return { store, send, request, join, checkRoom, adminLogin, watch, adminSend, adminRequest };
+  return { store, send, request, join, checkRoom, setPendingRoom, logout, adminLogin, watch, adminSend, adminRequest };
 }
