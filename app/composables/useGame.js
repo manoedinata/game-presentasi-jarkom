@@ -18,6 +18,8 @@ const pending = new Map();
 let ws = null;
 let seq = 0;
 let retryDelay = 500;
+let loading = null; // loading bar Nuxt, diambil saat useGame() pertama dipanggil dari setup
+let inFlight = 0;
 
 function setMe(me) {
   store.me = me;
@@ -59,10 +61,15 @@ function send(type, data = {}) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...data, type }));
 }
 
+// Request ke server menampilkan loading bar di atas sampai balasan datang.
 function request(type, data = {}) {
+  if (inFlight++ === 0) loading?.start();
   return new Promise(resolve => {
     const id = ++seq;
-    pending.set(id, resolve);
+    pending.set(id, res => {
+      if (--inFlight === 0) loading?.finish();
+      resolve(res);
+    });
     send(type, { ...data, id });
   });
 }
@@ -104,6 +111,7 @@ export const gameName = () => store.state?.gameName || store.pendingRoom?.gameNa
 
 export function useGame() {
   if (!ws && import.meta.client) {
+    loading = useLoadingIndicator();
     store.me = JSON.parse(localStorage.getItem('me') || 'null');
     connect();
   }

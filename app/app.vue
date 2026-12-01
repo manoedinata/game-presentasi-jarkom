@@ -15,5 +15,6 @@ watchEffect(() => {
 </script>
 
 <template>
+  <NuxtLoadingIndicator color="#ffb020" :height="4" />
   <NuxtPage />
 </template>
