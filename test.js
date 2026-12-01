@@ -93,11 +93,6 @@ try {
   assert.strictEqual((await A.req('join', { code: code2, name: 'X', nrp: '9', group: '1' })).ok, false);
   const { rows } = await db.query('SELECT id FROM schema_migrations ORDER BY id');
   assert.deepStrictEqual(rows.map(r => r.id), ['001_init.sql', '002_room_game_name.sql']);
-  // Batas tebakan kode admin: setelah 10 gagal, kode benar pun ditolak sementara.
-  const brute = await client(3999);
-  for (let i = 0; i < 10; i++) assert.strictEqual((await brute.req('admin:login', { pass: String(100000 + i) })).ok, false);
-  const locked = await brute.req('admin:login', { pass: '990011' });
-  assert.ok(!locked.ok && /Terlalu banyak/.test(locked.error));
   await db.end();
   console.log('OK');
   done(0);

@@ -2,7 +2,7 @@
 const { adminLogin } = useGame();
 const pass = ref('');
 const err = ref('');
-async function submit() { if (!(await adminLogin(pass.value))) err.value = useGame().store.adminError || 'Kode salah.'; }
+async function submit() { if (!(await adminLogin(pass.value))) err.value = 'Kode salah.'; }
 </script>
 
 <template>

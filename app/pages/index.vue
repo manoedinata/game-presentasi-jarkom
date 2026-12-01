@@ -10,7 +10,7 @@ async function submitCode() {
   // Kode ruangan 4 digit; selain itu dicoba sebagai kode rahasia admin.
   if (/^\d{4}$/.test(c)) await checkRoom(c);
   else if (await adminLogin(c)) await navigateTo('/admin');
-  else store.joinError = store.adminError || 'Kode ruangan tidak ditemukan.';
+  else store.joinError = 'Kode ruangan tidak ditemukan.';
   busy.value = false;
 }
 async function submitJoin() {

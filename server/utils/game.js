@@ -195,11 +195,6 @@ async function advance(code) {
 }
 
 // ---------- Handler pesan ----------
-const LOGIN_LIMIT = 10;
-const LOGIN_WINDOW = 10 * 60_000;
-const loginFails = new Map(); // ip -> { n, until }
-const ipOf = peer => peer.request?.headers?.get?.('x-forwarded-for')?.split(',')[0].trim() || peer.remoteAddress || '?';
-
 const clean = (v, max) => String(v || '').trim().slice(0, max);
 
 const handlers = {
@@ -255,18 +250,7 @@ const handlers = {
 
   // Admin
   async 'admin:login'(peer, d, m) {
-    // Batasi tebakan kode admin: maks LOGIN_LIMIT gagal per IP per LOGIN_WINDOW (per instance).
-    const ip = ipOf(peer);
-    const now = Date.now();
-    const f = loginFails.get(ip);
-    if (f && now < f.until && f.n >= LOGIN_LIMIT) return reply(peer, m, { ok: false, error: 'Terlalu banyak percobaan. Coba lagi nanti.' });
-    if (String(m.pass) !== ADMIN_CODE) {
-      const e = f && now < f.until ? f : { n: 0, until: now + LOGIN_WINDOW };
-      e.n++;
-      loginFails.set(ip, e);
-      return reply(peer, m, { ok: false });
-    }
-    loginFails.delete(ip);
+    if (String(m.pass) !== ADMIN_CODE) return reply(peer, m, { ok: false });
     d.admin = true;
     reply(peer, m, { ok: true, urls: lanUrls(), rooms: await roomList() });
   },
