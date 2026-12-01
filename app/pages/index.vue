@@ -1,12 +1,16 @@
 <script setup>
-const { store, join, checkRoom } = useGame();
+const { store, join, checkRoom, adminLogin } = useGame();
 const code = ref('');
 const form = reactive({ name: '', nrp: '', group: '' });
 const busy = ref(false);
 
 async function submitCode() {
   busy.value = true;
-  await checkRoom(code.value.trim());
+  const c = code.value.trim();
+  // Kode ruangan 4 digit; selain itu dicoba sebagai kode rahasia admin.
+  if (/^\d{4}$/.test(c)) await checkRoom(c);
+  else if (await adminLogin(c)) await navigateTo('/admin');
+  else store.joinError = store.adminError || 'Kode ruangan tidak ditemukan.';
   busy.value = false;
 }
 async function submitJoin() {
@@ -24,7 +28,7 @@ function back() { store.pendingRoom = null; store.joinError = ''; }
     <!-- Langkah 1: kode ruangan -->
     <form v-if="!store.pendingRoom" class="card" @submit.prevent="submitCode">
       <label>Kode ruangan
-        <input v-model.trim="code" inputmode="numeric" autocomplete="off" maxlength="4" class="code-input" autofocus required>
+        <input v-model.trim="code" inputmode="numeric" autocomplete="off" maxlength="10" class="code-input" autofocus required>
       </label>
       <p class="error">{{ store.joinError }}</p>
       <button :disabled="busy">Lanjut</button>

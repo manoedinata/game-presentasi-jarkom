@@ -16,7 +16,7 @@ await db.connect();
 await db.query('DROP TABLE IF EXISTS players, game_results, rooms, schema_migrations');
 
 const servers = [3998, 3999].map(PORT => spawn('node', ['.output/server/index.mjs'],
-  { env: { ...process.env, DATABASE_URL, DATABASE_URL_UNPOOLED: '', PORT, ADMIN_PASS: 'pw' }, stdio: 'inherit' }));
+  { env: { ...process.env, DATABASE_URL, DATABASE_URL_UNPOOLED: '', PORT }, stdio: 'inherit' }));
 const done = code => { servers.forEach(s => s.kill()); process.exit(code); };
 setTimeout(() => { console.error('timeout'); done(1); }, 60000);
 
@@ -44,7 +44,7 @@ try {
   await connectRetry(3999);
   const A = await client(3998), B = await client(3999), C = await client(3999);
   assert.strictEqual((await admin.req('admin:login', { pass: 'x' })).ok, false);
-  assert.ok((await admin.req('admin:login', { pass: 'pw' })).ok);
+  assert.ok((await admin.req('admin:login', { pass: '990011' })).ok);
   assert.strictEqual((await admin.req('admin:createRoom', { name: 'Tanpa game' })).ok, false);
   const { code } = await admin.req('admin:createRoom', { name: 'Kelas A', gameName: 'Kuis A' });
   const { code: code2 } = await admin.req('admin:createRoom', { name: 'Kelas B', gameName: 'Kuis B' });
@@ -93,6 +93,11 @@ try {
   assert.strictEqual((await A.req('join', { code: code2, name: 'X', nrp: '9', group: '1' })).ok, false);
   const { rows } = await db.query('SELECT id FROM schema_migrations ORDER BY id');
   assert.deepStrictEqual(rows.map(r => r.id), ['001_init.sql', '002_room_game_name.sql']);
+  // Batas tebakan kode admin: setelah 10 gagal, kode benar pun ditolak sementara.
+  const brute = await client(3999);
+  for (let i = 0; i < 10; i++) assert.strictEqual((await brute.req('admin:login', { pass: String(100000 + i) })).ok, false);
+  const locked = await brute.req('admin:login', { pass: '990011' });
+  assert.ok(!locked.ok && /Terlalu banyak/.test(locked.error));
   await db.end();
   console.log('OK');
   done(0);

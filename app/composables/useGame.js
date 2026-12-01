@@ -3,6 +3,7 @@ const store = reactive({
   // Peserta
   state: null, // snapshot room yang diikuti
   me: null, // { name, nrp, group, code }
+  adminError: '',
   pendingRoom: null, // { code, gameName } setelah kode ruangan valid (langkah 1 login)
   joinError: '',
   // Admin
@@ -81,7 +82,7 @@ async function checkRoom(code) {
 
 async function adminLogin(pass) {
   const res = await request('admin:login', { pass });
-  if (!res.ok) { sessionStorage.removeItem('adminPass'); return false; }
+  if (!res.ok) { sessionStorage.removeItem('adminPass'); store.adminError = res.error || ''; return false; }
   sessionStorage.setItem('adminPass', pass);
   store.admin = { urls: res.urls };
   store.rooms = res.rooms;
