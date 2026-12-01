@@ -27,13 +27,6 @@ function onKeydown(i, e) {
   else if (e.key === 'ArrowLeft') focus(i - 1);
   else if (e.key === 'ArrowRight') focus(i + 1);
 }
-function onPaste(i, e) {
-  e.preventDefault();
-  let k = i;
-  for (const c of clean(e.clipboardData.getData('text'))) { if (k >= count.value) break; values.value[k++] = c; }
-  focus(Math.min(k, count.value - 1));
-  send();
-}
 onMounted(() => nextTick(() => focus(0)));
 </script>
 
@@ -43,7 +36,7 @@ onMounted(() => nextTick(() => focus(0)));
       <template v-for="(c, ci) in w" :key="ci">
         <input v-if="c.sep === undefined" :ref="el => (inputs[c.box] = el)" :value="values[c.box]" :disabled="disabled"
           maxlength="2" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"
-          @input="onInput(c.box, $event)" @keydown="onKeydown(c.box, $event)" @paste="onPaste(c.box, $event)"
+          @input="onInput(c.box, $event)" @keydown="onKeydown(c.box, $event)" @paste.prevent @drop.prevent @copy.prevent @cut.prevent
           @focus="$event.target.select()" />
         <span v-else class="sep">{{ c.sep }}</span>
       </template>
