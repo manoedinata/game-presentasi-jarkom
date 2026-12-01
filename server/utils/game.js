@@ -1,60 +1,122 @@
-// Logika game "Cepat-cepatan Mengetik Jawaban". Banyak room; state game di memori, room + soal di storage.js.
-import fs from 'node:fs';
+// Logika game "Cepat-cepatan Mengetik Jawaban".
+// Semua status game ada di Postgres (Neon) supaya bisa jalan di banyak instance (Vercel):
+// tiap instance hanya memegang koneksi WebSocket miliknya dan saling kabar lewat LISTEN/NOTIFY.
 import os from 'node:os';
-import path from 'node:path';
-import { storage } from './storage.js';
+import pg from 'pg';
+import { norm, mask } from './answer.js';
+import template from '../../questions.json'; // soal awal untuk room baru
 
-const ADMIN_PASS = process.env.ADMIN_PASS || 'admin';
-const TEMPLATE_FILE = path.resolve('questions.json'); // soal awal untuk room baru (opsional)
-const COUNTDOWN_MS = 3000;
-const RESULT_MS = 4000;
+const ADMIN_PASS = process.env.ADMIN_PASS || (process.env.VERCEL ? '' : 'admin'); // di Vercel wajib di-set
+const DB_URL = process.env.DATABASE_URL;
+// LISTEN butuh koneksi langsung, bukan lewat pooler Neon.
+const DIRECT_URL = process.env.DATABASE_URL_UNPOOLED || DB_URL?.replace('-pooler.', '.');
+const CHANNEL = 'game';
 
-// Huruf/angka = kotak isian; karakter lain (spasi, tanda baca) = pemisah tetap.
-export const norm = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
-export const mask = s => String(s).toUpperCase().replace(/[A-Z0-9]/g, '_');
-
-export const lanUrls = () => Object.values(os.networkInterfaces()).flat()
+export const lanUrls = () => (process.env.VERCEL ? [] : Object.values(os.networkInterfaces()).flat()
   .filter(i => i && i.family === 'IPv4' && !i.internal)
-  .map(i => `http://${i.address}:${process.env.PORT || process.env.NITRO_PORT || 3000}`);
+  .map(i => `http://${i.address}:${process.env.PORT || process.env.NITRO_PORT || 3000}`));
 
-const readJson = (f, fallback) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : fallback);
-const newRoom = (code, name, questions) => ({
-  code, name, questions,
-  players: new Map(), // nrp -> { name, nrp, group, online, filled }
-  phase: 'lobby', index: -1, results: [], timer: null,
-});
+const pool = DB_URL ? new pg.Pool({ connectionString: DB_URL, max: 5 }) : null;
+const q = (text, params) => pool.query(text, params).then(r => r.rows);
+const notify = evt => q('SELECT pg_notify($1, $2)', [CHANNEL, JSON.stringify(evt)]);
 
-const rooms = new Map();
-const ready = storage.load()
-  .then(list => list.forEach(r => rooms.set(r.code, newRoom(r.code, r.name, r.questions))))
-  .catch(e => console.error('Gagal memuat ruangan dari storage:', e.message));
+const SCHEMA = `
+BEGIN;
+SELECT pg_advisory_xact_lock(424242);
+CREATE TABLE IF NOT EXISTS rooms (
+  code text PRIMARY KEY,
+  name text NOT NULL,
+  questions jsonb NOT NULL DEFAULT '[]',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE rooms
+  ADD COLUMN IF NOT EXISTS phase text NOT NULL DEFAULT 'lobby',
+  ADD COLUMN IF NOT EXISTS idx int NOT NULL DEFAULT -1,
+  ADD COLUMN IF NOT EXISTS phase_ends_at timestamptz,
+  ADD COLUMN IF NOT EXISTS results jsonb NOT NULL DEFAULT '[]';
+CREATE TABLE IF NOT EXISTS players (
+  room_code text NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+  nrp text NOT NULL,
+  name text NOT NULL,
+  grp text NOT NULL,
+  joined_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (room_code, nrp)
+);
+CREATE TABLE IF NOT EXISTS game_results (
+  id serial PRIMARY KEY,
+  room_code text NOT NULL,
+  room_name text NOT NULL,
+  results jsonb NOT NULL,
+  finished_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS game_results_room ON game_results (room_code, finished_at DESC);
+COMMIT;`;
+
+// ---------- Koneksi & sinkronisasi antar-instance ----------
+let ready = null;
+let listener = null;
+const ensureReady = () => (ready ??= init().catch(e => { ready = null; throw e; }));
+
+async function init() {
+  if (!pool) throw new Error('DATABASE_URL belum di-set');
+  await q(SCHEMA);
+  await listen();
+}
+
+async function listen() {
+  const c = new pg.Client({ connectionString: DIRECT_URL });
+  const lost = e => {
+    if (listener !== c) return;
+    console.error('Koneksi LISTEN putus:', e?.message);
+    listener = null;
+    c.end().catch(() => {});
+    setTimeout(() => listen().catch(err => lost(err)), 1000);
+  };
+  c.on('error', lost);
+  c.on('end', () => lost(new Error('ended')));
+  c.on('notification', n => { try { onNotify(JSON.parse(n.payload)); } catch (e) { console.error(e); } });
+  await c.connect();
+  await c.query(`LISTEN ${CHANNEL}`);
+  listener = c;
+  // Notifikasi selama putus bisa terlewat: muat ulang room yang sedang dipakai.
+  for (const code of cache.keys()) load(code).then(e => e && pushRoom(e)).catch(() => {});
+}
 
 const peers = new Map(); // peer -> { code?, nrp?, admin?, watch? }
+const cache = new Map(); // code -> { room, players } untuk room yang punya koneksi di instance ini
+const timers = new Map(); // code -> timeout perpindahan fase
 
-const publicPlayers = room => [...room.players.values()];
-const currentQ = room => room.questions[room.index];
+const ROOM_COLS = `code, name, questions, phase, idx, results,
+  GREATEST(0, EXTRACT(EPOCH FROM phase_ends_at - now()) * 1000)::int AS ms_left`;
 
-function snapshot(room) {
-  const q = currentQ(room);
+async function load(code) {
+  const [room] = await q(`SELECT ${ROOM_COLS} FROM rooms WHERE code = $1`, [code]);
+  if (!room) { cache.delete(code); clearTimeout(timers.get(code)); return null; }
+  const players = await q('SELECT nrp, name, grp AS "group" FROM players WHERE room_code = $1 ORDER BY joined_at', [code]);
+  const entry = { room, players };
+  cache.set(code, entry);
+  schedule(room);
+  return entry;
+}
+
+const usesRoom = code => [...peers.values()].some(d => d.code === code || d.watch === code);
+
+function snapshot({ room, players }) {
+  const q = room.questions[room.idx];
   const shown = q && room.phase !== 'countdown';
   return {
     code: room.code,
     name: room.name,
     phase: room.phase,
-    index: room.index,
+    index: room.idx,
     total: room.questions.length,
     question: shown ? q.q : null,
     mask: shown ? mask(q.a) : null, // jawaban asli tidak pernah dikirim ke peserta
     lastResult: room.phase === 'solved' ? room.results.at(-1) : null,
     results: room.phase === 'finished' ? room.results : null,
-    players: publicPlayers(room),
+    players,
   };
 }
-
-const roomList = () => [...rooms.values()].map(r => ({
-  code: r.code, name: r.name, phase: r.phase, total: r.questions.length,
-  players: r.players.size, online: publicPlayers(r).filter(p => p.online).length,
-}));
 
 const send = (peer, type, data = {}) => peer.send(JSON.stringify({ ...data, type }));
 const reply = (peer, msg, data) => send(peer, 'reply', { ...data, id: msg.id });
@@ -62,142 +124,195 @@ function sendWhere(pred, type, data) {
   const text = JSON.stringify({ ...data, type });
   for (const [p, d] of peers) if (pred(d)) p.send(text);
 }
-const sendRooms = () => sendWhere(d => d.admin, 'rooms', { rooms: roomList() });
 
 // Peserta menerima 'state', admin yang membuka room menerima 'roomState'.
-function broadcast(room) {
-  const state = snapshot(room);
-  sendWhere(d => d.code === room.code, 'state', { state });
-  sendWhere(d => d.admin && d.watch === room.code, 'roomState', { state });
-  sendRooms();
+function pushRoom(entry) {
+  const state = snapshot(entry);
+  sendWhere(d => d.code === entry.room.code, 'state', { state });
+  sendWhere(d => d.admin && d.watch === entry.room.code, 'roomState', { state });
 }
 
-function startCountdown(room, index) {
-  clearTimeout(room.timer);
-  room.index = index;
-  room.phase = 'countdown';
-  for (const p of room.players.values()) p.filled = 0;
-  broadcast(room);
-  room.timer = setTimeout(() => { room.phase = 'question'; broadcast(room); }, COUNTDOWN_MS);
+const roomList = () => q(`SELECT r.code, r.name, r.phase, jsonb_array_length(r.questions) AS total, count(p.nrp)::int AS players
+  FROM rooms r LEFT JOIN players p ON p.room_code = r.code GROUP BY r.code ORDER BY r.created_at`);
+const history = code => q(`SELECT id, room_name, results, finished_at FROM game_results
+  WHERE room_code = $1 ORDER BY finished_at DESC LIMIT 50`, [code]);
+
+let roomsTimer = null;
+function refreshRoomList() {
+  if (roomsTimer || ![...peers.values()].some(d => d.admin)) return;
+  roomsTimer = setTimeout(async () => {
+    roomsTimer = null;
+    try { sendWhere(d => d.admin, 'rooms', { rooms: await roomList() }); } catch (e) { console.error(e.message); }
+  }, 200);
 }
 
-function finishQuestion(room, winner) {
-  clearTimeout(room.timer);
-  const q = currentQ(room);
-  room.results.push({ no: room.index + 1, q: q.q, a: q.a, winner });
-  room.phase = 'solved';
-  broadcast(room);
-  room.timer = setTimeout(() => {
-    if (room.index + 1 < room.questions.length) startCountdown(room, room.index + 1);
-    else { room.phase = 'finished'; broadcast(room); saveHistory(room); }
-  }, RESULT_MS);
-}
-
-async function saveHistory(room) {
-  try {
-    await storage.addResult({ code: room.code, name: room.name, results: room.results });
-    sendWhere(d => d.admin && d.watch === room.code, 'history', { code: room.code, history: await storage.listResults(room.code) });
-  } catch (e) {
-    console.error('Gagal menyimpan riwayat:', e.message);
+async function onNotify(evt) {
+  const { t, code } = evt;
+  if (t === 'room') {
+    if (usesRoom(code)) { const e = await load(code); if (e) pushRoom(e); } else cache.delete(code);
+    refreshRoomList();
+  } else if (t === 'progress') {
+    sendWhere(d => d.admin && d.watch === code, 'progress', { nrp: evt.nrp, filled: evt.filled });
+  } else if (t === 'reset') {
+    for (const [p, d] of peers) {
+      if (d.code !== code || (evt.nrp && d.nrp !== evt.nrp)) continue;
+      send(p, 'reset', { clear: true });
+      d.code = d.nrp = undefined;
+    }
+  } else if (t === 'deleted') {
+    onNotify({ t: 'reset', code });
+    sendWhere(d => d.watch === code, 'roomDeleted', { code });
+    cache.delete(code);
+    clearTimeout(timers.get(code));
+    refreshRoomList();
+  } else if (t === 'rooms') {
+    refreshRoomList();
+  } else if (t === 'history') {
+    if ([...peers.values()].some(d => d.admin && d.watch === code)) {
+      sendWhere(d => d.admin && d.watch === code, 'history', { code, history: await history(code) });
+    }
   }
 }
 
-function resetRoom(room, keepPlayers) {
-  clearTimeout(room.timer);
-  Object.assign(room, { phase: 'lobby', index: -1, results: [] });
-  if (!keepPlayers) {
-    room.players.clear();
-    sendWhere(d => d.code === room.code, 'reset', { clear: true });
-    for (const d of peers.values()) if (d.code === room.code) d.code = d.nrp = undefined;
+// ---------- Perpindahan fase berbasis waktu ----------
+// Semua instance yang memegang room menjadwalkan advance(); UPDATE bersyarat memastikan hanya satu yang berhasil.
+function schedule(room) {
+  clearTimeout(timers.get(room.code));
+  if (room.phase !== 'countdown' && room.phase !== 'solved') return;
+  timers.set(room.code, setTimeout(() => advance(room.code).catch(e => console.error('advance gagal:', e.message)), room.ms_left + 50));
+}
+
+async function advance(code) {
+  const [r] = await q(`UPDATE rooms SET
+      phase = CASE WHEN phase = 'countdown' THEN 'question'
+                   WHEN idx + 1 < jsonb_array_length(questions) THEN 'countdown' ELSE 'finished' END,
+      idx = CASE WHEN phase = 'solved' AND idx + 1 < jsonb_array_length(questions) THEN idx + 1 ELSE idx END,
+      phase_ends_at = CASE WHEN phase = 'solved' AND idx + 1 < jsonb_array_length(questions)
+                           THEN now() + interval '3 seconds' END
+    WHERE code = $1 AND phase IN ('countdown', 'solved') AND phase_ends_at <= now()
+    RETURNING code, name, phase, results`, [code]);
+  if (!r) { if (usesRoom(code)) await load(code); return; } // instance lain sudah memindahkan / belum waktunya
+  if (r.phase === 'finished') {
+    await q('INSERT INTO game_results (room_code, room_name, results) VALUES ($1, $2, $3)', [r.code, r.name, JSON.stringify(r.results)]);
+    await notify({ t: 'history', code });
   }
+  await notify({ t: 'room', code });
 }
 
-function newCode() {
-  let code;
-  do code = String(Math.floor(1000 + Math.random() * 9000)); while (rooms.has(code));
-  return code;
-}
-
+// ---------- Handler pesan ----------
 const handlers = {
-  // ---------- Peserta ----------
-  join(peer, d, m) {
-    const room = rooms.get(String(m.code || '').trim());
+  // Peserta
+  async join(peer, d, m) {
+    const code = String(m.code || '').trim();
     const name = String(m.name || '').trim().slice(0, 40);
     const nrp = String(m.nrp || '').trim().slice(0, 20);
     const group = String(m.group || '').trim().slice(0, 10);
-    if (!room) return reply(peer, m, { ok: false, error: 'Kode ruangan tidak ditemukan.' });
     if (!name || !/^\d+$/.test(nrp) || !group) return reply(peer, m, { ok: false, error: 'Nama, NRP (angka) dan nomor kelompok wajib diisi.' });
-    const existing = room.players.get(nrp);
-    if (!existing && room.phase !== 'lobby') return reply(peer, m, { ok: false, error: 'Game di ruangan ini sudah dimulai.' });
-    room.players.set(nrp, { name, nrp, group, online: true, filled: existing ? existing.filled : 0 });
-    Object.assign(d, { code: room.code, nrp });
+    const entry = /^\d{4}$/.test(code) && await load(code);
+    if (!entry) return reply(peer, m, { ok: false, error: 'Kode ruangan tidak ditemukan.' });
+    const existing = entry.players.some(p => p.nrp === nrp);
+    if (!existing && entry.room.phase !== 'lobby') return reply(peer, m, { ok: false, error: 'Game di ruangan ini sudah dimulai.' });
+    await q(`INSERT INTO players (room_code, nrp, name, grp) VALUES ($1, $2, $3, $4)
+      ON CONFLICT (room_code, nrp) DO UPDATE SET name = EXCLUDED.name, grp = EXCLUDED.grp`, [code, nrp, name, group]);
+    Object.assign(d, { code, nrp });
     reply(peer, m, { ok: true, me: { name, nrp, group } });
-    broadcast(room);
+    send(peer, 'state', { state: snapshot(entry) });
+    await notify({ t: 'room', code });
   },
 
-  answer(peer, d, m) {
-    const room = rooms.get(d.code);
-    const p = room?.players.get(d.nrp);
-    if (!p || room.phase !== 'question') return;
+  async answer(peer, d, m) {
+    const entry = cache.get(d.code);
+    const room = entry?.room;
+    const q0 = room?.questions[room.idx];
+    if (!q0 || room.phase !== 'question' || !entry.players.some(p => p.nrp === d.nrp)) return;
     const typed = norm(m.text);
-    p.filled = typed.length;
-    if (typed === norm(currentQ(room).a)) return finishQuestion(room, { name: p.name, nrp: p.nrp, group: p.group });
-    sendWhere(x => x.admin && x.watch === room.code, 'progress', { players: publicPlayers(room) });
+    if (typed === norm(q0.a)) {
+      const me = entry.players.find(p => p.nrp === d.nrp);
+      const result = { no: room.idx + 1, q: q0.q, a: q0.a, winner: me };
+      // Atomik: hanya jawaban benar pertama yang mengubah fase.
+      const won = await q(`UPDATE rooms SET phase = 'solved', phase_ends_at = now() + interval '4 seconds',
+          results = results || jsonb_build_array($3::jsonb)
+        WHERE code = $1 AND phase = 'question' AND idx = $2 RETURNING code`, [room.code, room.idx, JSON.stringify(result)]);
+      if (won.length) return notify({ t: 'room', code: room.code });
+    }
+    // Progress ketik untuk admin, dibatasi maks ~3x/detik per peserta.
+    d.filled = typed.length;
+    d.progressTimer ??= setTimeout(() => {
+      d.progressTimer = null;
+      if (d.code) notify({ t: 'progress', code: d.code, nrp: d.nrp, filled: d.filled }).catch(() => {});
+    }, 300);
   },
 
-  // ---------- Admin ----------
-  'admin:login'(peer, d, m) {
-    if (m.pass !== ADMIN_PASS) return reply(peer, m, { ok: false });
+  // Admin
+  async 'admin:login'(peer, d, m) {
+    if (!ADMIN_PASS || m.pass !== ADMIN_PASS) return reply(peer, m, { ok: false });
     d.admin = true;
-    reply(peer, m, { ok: true, urls: lanUrls(), rooms: roomList() });
+    reply(peer, m, { ok: true, urls: lanUrls(), rooms: await roomList() });
   },
 };
 
-// Semua handler admin bekerja pada room `m.code`.
 const adminHandlers = {
   async 'admin:createRoom'(peer, d, m) {
     const name = String(m.name || '').trim().slice(0, 60) || 'Ruangan';
-    const room = newRoom(newCode(), name, readJson(TEMPLATE_FILE, []));
-    await storage.save(room);
-    rooms.set(room.code, room);
-    reply(peer, m, { ok: true, code: room.code });
-    sendRooms();
+    for (let i = 0; i < 10; i++) {
+      const code = String(Math.floor(1000 + Math.random() * 9000));
+      const rows = await q(`INSERT INTO rooms (code, name, questions) VALUES ($1, $2, $3)
+        ON CONFLICT (code) DO NOTHING RETURNING code`, [code, name, JSON.stringify(template)]);
+      if (rows.length) { await notify({ t: 'rooms' }); return reply(peer, m, { ok: true, code }); }
+    }
+    reply(peer, m, { ok: false, error: 'Gagal membuat kode ruangan unik.' });
   },
-  async 'admin:deleteRoom'(peer, d, m, room) {
-    await storage.remove(room.code);
-    resetRoom(room, false);
-    rooms.delete(room.code);
-    sendWhere(x => x.watch === room.code, 'roomDeleted', { code: room.code });
+  async 'admin:deleteRoom'(peer, d, m, code) {
+    await q('DELETE FROM rooms WHERE code = $1', [code]);
+    await notify({ t: 'deleted', code });
     reply(peer, m, { ok: true });
-    sendRooms();
   },
-  async 'admin:watch'(peer, d, m, room) {
-    d.watch = room.code;
-    reply(peer, m, { ok: true, questions: room.questions, history: await storage.listResults(room.code).catch(() => []) });
-    send(peer, 'roomState', { state: snapshot(room) });
+  async 'admin:watch'(peer, d, m, code) {
+    const entry = await load(code);
+    if (!entry) return reply(peer, m, { ok: false, error: 'Ruangan tidak ditemukan.' });
+    d.watch = code;
+    reply(peer, m, { ok: true, questions: entry.room.questions, history: await history(code) });
+    send(peer, 'roomState', { state: snapshot(entry) });
   },
-  async 'admin:saveQuestions'(peer, d, m, room) {
-    if (!Array.isArray(m.questions)) return;
-    if (room.phase !== 'lobby' && room.phase !== 'finished') return reply(peer, m, { ok: false, error: 'Tidak bisa ubah soal saat game berjalan.' });
+  async 'admin:saveQuestions'(peer, d, m, code) {
+    if (!Array.isArray(m.questions)) return reply(peer, m, { ok: false, error: 'Data soal tidak valid.' });
     const questions = m.questions
       .map(x => ({ q: String(x?.q || '').trim(), a: String(x?.a || '').trim() }))
       .filter(x => x.q && norm(x.a));
-    await storage.save({ ...room, questions });
-    room.questions = questions;
-    reply(peer, m, { ok: true, questions: room.questions });
-    broadcast(room);
+    const rows = await q(`UPDATE rooms SET questions = $2 WHERE code = $1 AND phase IN ('lobby', 'finished') RETURNING code`,
+      [code, JSON.stringify(questions)]);
+    if (!rows.length) return reply(peer, m, { ok: false, error: 'Tidak bisa ubah soal saat game berjalan.' });
+    reply(peer, m, { ok: true, questions });
+    await notify({ t: 'room', code });
   },
-  'admin:start'(peer, d, m, room) {
-    if (room.phase !== 'lobby' || !room.questions.length) return;
-    room.results = [];
-    startCountdown(room, 0);
+  async 'admin:start'(peer, d, m, code) {
+    const rows = await q(`UPDATE rooms SET phase = 'countdown', idx = 0, results = '[]', phase_ends_at = now() + interval '3 seconds'
+      WHERE code = $1 AND phase = 'lobby' AND jsonb_array_length(questions) > 0 RETURNING code`, [code]);
+    if (rows.length) await notify({ t: 'room', code });
+    reply(peer, m, { ok: rows.length > 0 });
   },
-  'admin:skip'(peer, d, m, room) { if (room.phase === 'question') finishQuestion(room, null); },
-  'admin:reset'(peer, d, m, room) { resetRoom(room, !!m.keepPlayers); broadcast(room); },
-  'admin:kick'(peer, d, m, room) {
-    room.players.delete(m.nrp);
-    sendWhere(x => x.code === room.code && x.nrp === m.nrp, 'reset', { clear: true });
-    broadcast(room);
+  async 'admin:skip'(peer, d, m, code) {
+    const rows = await q(`UPDATE rooms SET phase = 'solved', phase_ends_at = now() + interval '4 seconds',
+        results = results || jsonb_build_array(jsonb_build_object(
+          'no', idx + 1, 'q', questions -> idx ->> 'q', 'a', questions -> idx ->> 'a', 'winner', NULL))
+      WHERE code = $1 AND phase = 'question' RETURNING code`, [code]);
+    if (rows.length) await notify({ t: 'room', code });
+    reply(peer, m, { ok: rows.length > 0 });
+  },
+  async 'admin:reset'(peer, d, m, code) {
+    await q(`UPDATE rooms SET phase = 'lobby', idx = -1, results = '[]', phase_ends_at = NULL WHERE code = $1`, [code]);
+    if (!m.keepPlayers) {
+      await q('DELETE FROM players WHERE room_code = $1', [code]);
+      await notify({ t: 'reset', code });
+    }
+    await notify({ t: 'room', code });
+    reply(peer, m, { ok: true });
+  },
+  async 'admin:kick'(peer, d, m, code) {
+    await q('DELETE FROM players WHERE room_code = $1 AND nrp = $2', [code, String(m.nrp)]);
+    await notify({ t: 'reset', code, nrp: String(m.nrp) });
+    await notify({ t: 'room', code });
+    reply(peer, m, { ok: true });
   },
 };
 
@@ -206,28 +321,24 @@ export function onOpen(peer) {
 }
 
 export async function onMessage(peer, text) {
-  await ready;
-  const d = peers.get(peer);
   let m;
   try { m = JSON.parse(text); } catch { return; }
+  const d = peers.get(peer);
   if (!d || !m || typeof m.type !== 'string') return;
-  if (Object.hasOwn(handlers, m.type)) return handlers[m.type](peer, d, m);
-  if (!d.admin || !Object.hasOwn(adminHandlers, m.type)) return;
-  const room = rooms.get(String(m.code));
-  if (!room && m.type !== 'admin:createRoom') return reply(peer, m, { ok: false, error: 'Ruangan tidak ditemukan.' });
+  const h = Object.hasOwn(handlers, m.type) ? handlers[m.type]
+    : d.admin && Object.hasOwn(adminHandlers, m.type) ? adminHandlers[m.type] : null;
+  if (!h) return;
   try {
-    await adminHandlers[m.type](peer, d, m, room);
+    await ensureReady();
+    await h(peer, d, m, String(m.code ?? ''));
   } catch (e) {
     console.error(`${m.type} gagal:`, e.message);
-    reply(peer, m, { ok: false, error: 'Gagal menyimpan ke database. Coba lagi.' });
+    reply(peer, m, { ok: false, error: 'Terjadi kesalahan server / database. Coba lagi.' });
   }
 }
 
 export function onClose(peer) {
   const d = peers.get(peer);
+  clearTimeout(d?.progressTimer);
   peers.delete(peer);
-  // Peserta bisa saja sudah tersambung lagi lewat koneksi lain.
-  const room = d?.code && rooms.get(d.code);
-  const p = room?.players.get(d.nrp);
-  if (p && ![...peers.values()].some(x => x.code === d.code && x.nrp === d.nrp)) { p.online = false; broadcast(room); }
 }

@@ -8,7 +8,7 @@ const initials = n => n.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).
 <template>
   <div class="players">
     <p v-if="!players.length" class="muted">Belum ada peserta.</p>
-    <div v-for="p in players" :key="p.nrp" class="player" :class="{ offline: !p.online, me: p.nrp === meNrp }">
+    <div v-for="p in players" :key="p.nrp" class="player" :class="{ me: p.nrp === meNrp }">
       <div class="avatar" :style="{ background: groupColor(p.group) }">{{ initials(p.name) }}</div>
       <div>
         <b>{{ p.name }}</b><small>Kel. {{ p.group }} · {{ p.nrp }}</small>

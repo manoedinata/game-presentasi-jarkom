@@ -3,6 +3,7 @@ definePageMeta({ admin: true });
 const { store, request } = useGame();
 const name = ref('');
 const err = ref('');
+const origin = location.origin;
 const PHASE = { lobby: 'Lobby', countdown: 'Hitung mundur', question: 'Soal berjalan', solved: 'Soal selesai', finished: 'Selesai' };
 
 async function create() {
@@ -17,7 +18,7 @@ async function create() {
   <div v-else class="wrap">
     <div class="card wide">
       <h2>Ruangan</h2>
-      <p v-if="store.admin.urls.length" class="muted" style="margin:0">Peserta buka: {{ store.admin.urls.join('  atau  ') }}</p>
+      <p class="muted" style="margin:0">Peserta buka: {{ store.admin.urls.length ? store.admin.urls.join('  atau  ') : origin }}</p>
       <form class="row" @submit.prevent="create">
         <input v-model.trim="name" placeholder="Nama ruangan, mis. Kelas A" maxlength="60" style="flex:1">
         <button>+ Buat ruangan</button>
@@ -27,7 +28,7 @@ async function create() {
     <p v-if="!store.rooms.length" class="muted">Belum ada ruangan.</p>
     <NuxtLink v-for="r in store.rooms" :key="r.code" :to="`/admin/${r.code}`" class="card wide room">
       <div class="row spread">
-        <div><b>{{ r.name }}</b><div class="muted">{{ PHASE[r.phase] }} · {{ r.total }} soal · {{ r.online }}/{{ r.players }} peserta online</div></div>
+        <div><b>{{ r.name }}</b><div class="muted">{{ PHASE[r.phase] }} · {{ r.total }} soal · {{ r.players }} peserta</div></div>
         <div class="code">{{ r.code }}</div>
       </div>
     </NuxtLink>

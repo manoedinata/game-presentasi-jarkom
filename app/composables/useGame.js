@@ -11,10 +11,12 @@ const store = reactive({
   adminState: null, // snapshot room yang dikelola
   roomQuestions: [],
   roomHistory: [], // riwayat hasil game room yang dikelola
+  progress: {}, // nrp -> jumlah kotak terisi (soal yang sedang berjalan)
 });
 const pending = new Map();
 let ws = null;
 let seq = 0;
+let retryDelay = 500;
 
 function setMe(me) {
   store.me = me;
@@ -27,6 +29,7 @@ const isAdminPage = () => location.pathname.startsWith('/admin');
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/_ws`);
   ws.onopen = async () => {
+    retryDelay = 500;
     // Masuk ulang otomatis setelah refresh / putus.
     if (store.me && !isAdminPage()) join(store.me);
     const pass = sessionStorage.getItem('adminPass');
@@ -37,13 +40,18 @@ function connect() {
     if (m.type === 'state') store.state = m.state;
     else if (m.type === 'reset') { if (m.clear) setMe(null); }
     else if (m.type === 'rooms') store.rooms = m.rooms;
-    else if (m.type === 'roomState') { if (m.state.code === store.watch) store.adminState = m.state; }
-    else if (m.type === 'progress') { if (store.adminState) store.adminState.players = m.players; }
+    else if (m.type === 'roomState') {
+      if (m.state.code !== store.watch) return;
+      if (m.state.index !== store.adminState?.index || m.state.phase !== 'question') store.progress = {};
+      store.adminState = m.state;
+    }
+    else if (m.type === 'progress') store.progress[m.nrp] = m.filled;
     else if (m.type === 'history') { if (m.code === store.watch) store.roomHistory = m.history; }
     else if (m.type === 'roomDeleted') { if (m.code === store.watch) store.adminState = null; }
     else if (m.type === 'reply') { pending.get(m.id)?.(m); pending.delete(m.id); }
   };
-  ws.onclose = () => setTimeout(connect, 1000);
+  // Di Vercel koneksi diputus saat batas durasi fungsi: sambung ulang otomatis.
+  ws.onclose = () => { setTimeout(connect, retryDelay); retryDelay = Math.min(retryDelay * 2, 10000); };
 }
 
 function send(type, data = {}) {

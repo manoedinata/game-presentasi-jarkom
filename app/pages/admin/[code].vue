@@ -4,6 +4,7 @@ const route = useRoute();
 const { store, watch, adminSend, adminRequest } = useGame();
 
 const questions = ref([]);
+const origin = location.origin;
 const saveMsg = ref('');
 const notFound = ref(false);
 
@@ -48,7 +49,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
         <div>
           <div class="muted">{{ s.name }} · kode ruangan</div>
           <div class="code">{{ s.code }}</div>
-          <div v-if="store.admin.urls.length" class="muted">Peserta buka: {{ store.admin.urls.join('  atau  ') }}</div>
+          <div class="muted">Peserta buka: {{ store.admin.urls.length ? store.admin.urls.join('  atau  ') : origin }}</div>
         </div>
         <div class="row">
           <button :disabled="s.phase !== 'lobby' || !s.total" @click="adminSend('admin:start')">Start Game</button>
@@ -78,7 +79,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
     <div class="card wide">
       <h2>Peserta ({{ s.players.length }})</h2>
       <PlayerList :players="s.players" class="left" v-slot="{ player }">
-        <div v-if="s.phase === 'question' && boxCount" class="bar"><i :style="{ width: Math.min(100, player.filled / boxCount * 100) + '%' }" /></div>
+        <div v-if="s.phase === 'question' && boxCount" class="bar"><i :style="{ width: Math.min(100, (store.progress[player.nrp] || 0) / boxCount * 100) + '%' }" /></div>
         <button v-if="s.phase === 'lobby'" class="secondary small" @click="adminSend('admin:kick', { nrp: player.nrp })">Keluarkan</button>
       </PlayerList>
     </div>
