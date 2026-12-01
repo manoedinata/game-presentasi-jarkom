@@ -3,6 +3,7 @@ const store = reactive({
   // Peserta
   state: null, // snapshot room yang diikuti
   me: null, // { name, nrp, group, code }
+  pendingRoom: null, // { code, gameName } setelah kode ruangan valid (langkah 1 login)
   joinError: '',
   // Admin
   admin: null, // { urls } setelah login
@@ -72,6 +73,12 @@ async function join(data) {
   else { store.joinError = res.error; setMe(null); }
 }
 
+async function checkRoom(code) {
+  const res = await request('checkRoom', { code });
+  store.joinError = res.ok ? '' : res.error;
+  store.pendingRoom = res.ok ? { code: res.code, gameName: res.gameName, started: res.started } : null;
+}
+
 async function adminLogin(pass) {
   const res = await request('admin:login', { pass });
   if (!res.ok) { sessionStorage.removeItem('adminPass'); return false; }
@@ -93,10 +100,12 @@ async function watch(code) {
 const adminSend = (type, data = {}) => send(type, { ...data, code: store.watch });
 const adminRequest = (type, data = {}) => request(type, { code: store.watch, ...data });
 
+export const gameName = () => store.state?.gameName || store.pendingRoom?.gameName || '';
+
 export function useGame() {
   if (!ws && import.meta.client) {
     store.me = JSON.parse(localStorage.getItem('me') || 'null');
     connect();
   }
-  return { store, send, request, join, adminLogin, watch, adminSend, adminRequest };
+  return { store, send, request, join, checkRoom, adminLogin, watch, adminSend, adminRequest };
 }

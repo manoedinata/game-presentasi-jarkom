@@ -1,17 +1,28 @@
 <script setup>
 definePageMeta({ admin: true });
 const route = useRoute();
-const { store, watch, adminSend, adminRequest } = useGame();
+const { store, watch: watchRoom, adminSend, adminRequest } = useGame();
 
 const questions = ref([]);
 const origin = location.origin;
+const info = reactive({ name: '', gameName: '' });
+const infoMsg = ref('');
+async function saveInfo() {
+  const res = await adminRequest('admin:updateRoom', { ...info });
+  infoMsg.value = res.ok ? 'Tersimpan.' : res.error;
+}
+// Isi form saat data room pertama kali datang / ganti room.
+watch(() => store.adminState?.code, () => {
+  if (store.adminState) Object.assign(info, { name: store.adminState.name, gameName: store.adminState.gameName });
+  infoMsg.value = '';
+}, { immediate: true });
 const saveMsg = ref('');
 const notFound = ref(false);
 
 const setQuestions = list => { questions.value = list.length ? list.map(q => ({ ...q })) : [{ q: '', a: '' }]; };
 async function open() {
   if (!store.admin) return;
-  notFound.value = !(await watch(route.params.code));
+  notFound.value = !(await watchRoom(route.params.code));
   setQuestions(store.roomQuestions);
 }
 // Buka room setelah login (atau login ulang otomatis).
@@ -47,7 +58,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
     <div class="card wide">
       <div class="row spread">
         <div>
-          <div class="muted">{{ s.name }} · kode ruangan</div>
+          <div class="muted">{{ s.name }} · {{ s.gameName }} · kode ruangan</div>
           <div class="code">{{ s.code }}</div>
           <div class="muted">Peserta buka: {{ store.admin.urls.length ? store.admin.urls.join('  atau  ') : origin }}</div>
         </div>
@@ -63,6 +74,15 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
         Status: {{ PHASE[s.phase] }} · {{ s.index >= 0 ? `Soal ${s.index + 1}/${s.total}` : `${s.total} soal siap` }}
       </div>
     </div>
+
+    <form class="card wide" @submit.prevent="saveInfo">
+      <h2>Pengaturan ruangan</h2>
+      <div class="row">
+        <label style="flex:1">Nama ruangan <input v-model.trim="info.name" maxlength="60" required></label>
+        <label style="flex:1">Nama game (tampil di halaman pemain) <input v-model.trim="info.gameName" maxlength="80" required></label>
+      </div>
+      <div class="row"><button>Simpan pengaturan</button><span class="muted">{{ infoMsg }}</span></div>
+    </form>
 
     <!-- Tampilan langsung (bisa diproyeksikan) -->
     <div v-if="['countdown', 'question', 'solved'].includes(s.phase)" class="card wide live">

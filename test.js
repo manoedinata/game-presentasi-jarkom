@@ -13,8 +13,7 @@ assert.strictEqual(mask('Ab c-1'), '__ _-_');
 const DATABASE_URL = process.env.TEST_DATABASE_URL || 'postgres://postgres:test@localhost:55432/postgres';
 const db = new pg.Client({ connectionString: DATABASE_URL });
 await db.connect();
-await db.query('DROP TABLE IF EXISTS players, game_results, rooms');
-await db.end();
+await db.query('DROP TABLE IF EXISTS players, game_results, rooms, schema_migrations');
 
 const servers = [3998, 3999].map(PORT => spawn('node', ['.output/server/index.mjs'],
   { env: { ...process.env, DATABASE_URL, DATABASE_URL_UNPOOLED: '', PORT, ADMIN_PASS: 'pw' }, stdio: 'inherit' }));
@@ -46,8 +45,14 @@ try {
   const A = await client(3998), B = await client(3999), C = await client(3999);
   assert.strictEqual((await admin.req('admin:login', { pass: 'x' })).ok, false);
   assert.ok((await admin.req('admin:login', { pass: 'pw' })).ok);
-  const { code } = await admin.req('admin:createRoom', { name: 'Kelas A' });
-  const { code: code2 } = await admin.req('admin:createRoom', { name: 'Kelas B' });
+  assert.strictEqual((await admin.req('admin:createRoom', { name: 'Tanpa game' })).ok, false);
+  const { code } = await admin.req('admin:createRoom', { name: 'Kelas A', gameName: 'Kuis A' });
+  const { code: code2 } = await admin.req('admin:createRoom', { name: 'Kelas B', gameName: 'Kuis B' });
+  assert.strictEqual((await A.req('checkRoom', { code: '0000' })).ok, false);
+  const chk = await A.req('checkRoom', { code });
+  assert.ok(chk.ok && chk.gameName === 'Kuis A' && !chk.started);
+  assert.ok((await admin.req('admin:updateRoom', { code, name: 'Kelas A', gameName: 'Kuis Jarkom' })).ok);
+  assert.strictEqual((await A.req('checkRoom', { code })).gameName, 'Kuis Jarkom');
   assert.notStrictEqual(code, code2);
   const { questions: qs } = await admin.req('admin:watch', { code });
   assert.ok(qs.length >= 2, 'room baru memakai questions.json sebagai template');
@@ -62,6 +67,7 @@ try {
   const q1 = await B.wait('question'); // lintas instance: admin di 3998, Budi di 3999
   assert.strictEqual(q1.mask, mask(qs[0].a));
   assert.strictEqual(q1.players.length, 2);
+  assert.strictEqual(q1.gameName, 'Kuis Jarkom');
   const solvedP = A.wait('solved');
   A.send('answer', { text: 'DOMAIN NAME SYSTEX' });
   A.send('answer', { text: qs[0].a }); // Ani dan Budi benar hampir bersamaan: tepat satu pemenang
@@ -85,6 +91,9 @@ try {
   assert.strictEqual(st.players.find(p => p.nrp === '5025211001').online, true);
   await admin.req('admin:deleteRoom', { code: code2 });
   assert.strictEqual((await A.req('join', { code: code2, name: 'X', nrp: '9', group: '1' })).ok, false);
+  const { rows } = await db.query('SELECT id FROM schema_migrations ORDER BY id');
+  assert.deepStrictEqual(rows.map(r => r.id), ['001_init.sql', '002_room_game_name.sql']);
+  await db.end();
   console.log('OK');
   done(0);
 } catch (e) { console.error(e); done(1); }

@@ -1,9 +1,10 @@
-// Logika game "Cepat-cepatan Mengetik Jawaban".
+// Logika game kuis cepat-cepatan mengetik jawaban.
 // Semua status game ada di Postgres (Neon) supaya bisa jalan di banyak instance (Vercel):
 // tiap instance hanya memegang koneksi WebSocket miliknya dan saling kabar lewat LISTEN/NOTIFY.
 import os from 'node:os';
 import pg from 'pg';
 import { norm, mask } from './answer.js';
+import { migrate } from './migrate.js';
 import template from '../../questions.json'; // soal awal untuk room baru
 
 const ADMIN_PASS = process.env.ADMIN_PASS || (process.env.VERCEL ? '' : 'admin'); // di Vercel wajib di-set
@@ -20,47 +21,14 @@ const pool = DB_URL ? new pg.Pool({ connectionString: DB_URL, max: 5 }) : null;
 const q = (text, params) => pool.query(text, params).then(r => r.rows);
 const notify = evt => q('SELECT pg_notify($1, $2)', [CHANNEL, JSON.stringify(evt)]);
 
-const SCHEMA = `
-BEGIN;
-SELECT pg_advisory_xact_lock(424242);
-CREATE TABLE IF NOT EXISTS rooms (
-  code text PRIMARY KEY,
-  name text NOT NULL,
-  questions jsonb NOT NULL DEFAULT '[]',
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE rooms
-  ADD COLUMN IF NOT EXISTS phase text NOT NULL DEFAULT 'lobby',
-  ADD COLUMN IF NOT EXISTS idx int NOT NULL DEFAULT -1,
-  ADD COLUMN IF NOT EXISTS phase_ends_at timestamptz,
-  ADD COLUMN IF NOT EXISTS results jsonb NOT NULL DEFAULT '[]';
-CREATE TABLE IF NOT EXISTS players (
-  room_code text NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
-  nrp text NOT NULL,
-  name text NOT NULL,
-  grp text NOT NULL,
-  joined_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (room_code, nrp)
-);
-ALTER TABLE players ADD COLUMN IF NOT EXISTS online_at timestamptz;
-CREATE TABLE IF NOT EXISTS game_results (
-  id serial PRIMARY KEY,
-  room_code text NOT NULL,
-  room_name text NOT NULL,
-  results jsonb NOT NULL,
-  finished_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS game_results_room ON game_results (room_code, finished_at DESC);
-COMMIT;`;
-
 // ---------- Koneksi & sinkronisasi antar-instance ----------
 let ready = null;
 let listener = null;
-const ensureReady = () => (ready ??= init().catch(e => { ready = null; throw e; }));
+export const ensureReady = () => (ready ??= init().catch(e => { ready = null; throw e; }));
 
 async function init() {
   if (!pool) throw new Error('DATABASE_URL belum di-set');
-  await q(SCHEMA);
+  await migrate(pool);
   await listen();
   setInterval(() => heartbeat().catch(e => console.error('heartbeat gagal:', e.message)), HEARTBEAT_MS);
 }
@@ -109,7 +77,7 @@ const peers = new Map(); // peer -> { code?, nrp?, admin?, watch? }
 const cache = new Map(); // code -> { room, players } untuk room yang punya koneksi di instance ini
 const timers = new Map(); // code -> timeout perpindahan fase
 
-const ROOM_COLS = `code, name, questions, phase, idx, results,
+const ROOM_COLS = `code, name, game_name, questions, phase, idx, results,
   GREATEST(0, EXTRACT(EPOCH FROM phase_ends_at - now()) * 1000)::int AS ms_left`;
 
 async function load(code) {
@@ -131,6 +99,7 @@ function snapshot({ room, players }) {
   return {
     code: room.code,
     name: room.name,
+    gameName: room.game_name,
     phase: room.phase,
     index: room.idx,
     total: room.questions.length,
@@ -156,7 +125,7 @@ function pushRoom(entry) {
   sendWhere(d => d.admin && d.watch === entry.room.code, 'roomState', { state });
 }
 
-const roomList = () => q(`SELECT r.code, r.name, r.phase, jsonb_array_length(r.questions) AS total, count(p.nrp)::int AS players,
+const roomList = () => q(`SELECT r.code, r.name, r.game_name AS "gameName", r.phase, jsonb_array_length(r.questions) AS total, count(p.nrp)::int AS players,
     count(p.nrp) FILTER (WHERE p.online_at > now() - interval '${ONLINE_TTL}')::int AS online
   FROM rooms r LEFT JOIN players p ON p.room_code = r.code GROUP BY r.code ORDER BY r.created_at`);
 const history = code => q(`SELECT id, room_name, results, finished_at FROM game_results
@@ -225,8 +194,18 @@ async function advance(code) {
 }
 
 // ---------- Handler pesan ----------
+const clean = (v, max) => String(v || '').trim().slice(0, max);
+
 const handlers = {
-  // Peserta
+  // Peserta, langkah 1: cek kode ruangan sebelum isi identitas.
+  async checkRoom(peer, d, m) {
+    const code = clean(m.code, 10);
+    const [room] = /^\d{4}$/.test(code) ? await q('SELECT code, game_name, phase FROM rooms WHERE code = $1', [code]) : [];
+    if (!room) return reply(peer, m, { ok: false, error: 'Kode ruangan tidak ditemukan.' });
+    reply(peer, m, { ok: true, code, gameName: room.game_name, started: room.phase !== 'lobby' });
+  },
+
+  // Peserta, langkah 2: masuk dengan identitas.
   async join(peer, d, m) {
     const code = String(m.code || '').trim();
     const name = String(m.name || '').trim().slice(0, 40);
@@ -278,14 +257,25 @@ const handlers = {
 
 const adminHandlers = {
   async 'admin:createRoom'(peer, d, m) {
-    const name = String(m.name || '').trim().slice(0, 60) || 'Ruangan';
+    const name = clean(m.name, 60) || 'Ruangan';
+    const gameName = clean(m.gameName, 80);
+    if (!gameName) return reply(peer, m, { ok: false, error: 'Nama game wajib diisi.' });
     for (let i = 0; i < 10; i++) {
       const code = String(Math.floor(1000 + Math.random() * 9000));
-      const rows = await q(`INSERT INTO rooms (code, name, questions) VALUES ($1, $2, $3)
-        ON CONFLICT (code) DO NOTHING RETURNING code`, [code, name, JSON.stringify(template)]);
+      const rows = await q(`INSERT INTO rooms (code, name, game_name, questions) VALUES ($1, $2, $3, $4)
+        ON CONFLICT (code) DO NOTHING RETURNING code`, [code, name, gameName, JSON.stringify(template)]);
       if (rows.length) { await notify({ t: 'rooms' }); return reply(peer, m, { ok: true, code }); }
     }
     reply(peer, m, { ok: false, error: 'Gagal membuat kode ruangan unik.' });
+  },
+  async 'admin:updateRoom'(peer, d, m, code) {
+    const name = clean(m.name, 60);
+    const gameName = clean(m.gameName, 80);
+    if (!name || !gameName) return reply(peer, m, { ok: false, error: 'Nama ruangan dan nama game wajib diisi.' });
+    const rows = await q('UPDATE rooms SET name = $2, game_name = $3 WHERE code = $1 RETURNING code', [code, name, gameName]);
+    if (!rows.length) return reply(peer, m, { ok: false, error: 'Ruangan tidak ditemukan.' });
+    reply(peer, m, { ok: true });
+    await notify({ t: 'room', code });
   },
   async 'admin:deleteRoom'(peer, d, m, code) {
     await q('DELETE FROM rooms WHERE code = $1', [code]);

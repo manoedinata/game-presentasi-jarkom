@@ -2,6 +2,8 @@
 const route = useRoute();
 const router = useRouter();
 const { store } = useGame();
+// Judul tab mengikuti nama game ruangan.
+useHead({ title: () => (route.meta.admin ? 'Admin' : gameName() || 'Masuk Ruangan') });
 const PHASE_ROUTE = { lobby: '/lobby', countdown: '/countdown', question: '/soal', solved: '/soal', finished: '/rangkuman' };
 
 // Halaman peserta mengikuti fase game dari server.
