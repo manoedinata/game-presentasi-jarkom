@@ -13,7 +13,7 @@ assert.strictEqual(mask('Ab c-1'), '__ _-_');
 const DATABASE_URL = process.env.TEST_DATABASE_URL || 'postgres://postgres:test@localhost:55432/postgres';
 const db = new pg.Client({ connectionString: DATABASE_URL });
 await db.connect();
-await db.query('DROP TABLE IF EXISTS players, game_results, rooms, schema_migrations');
+await db.query('DROP TABLE IF EXISTS answers, players, game_results, rooms, schema_migrations');
 
 const servers = [3998, 3999].map(PORT => spawn('node', ['.output/server/index.mjs'],
   { env: { ...process.env, DATABASE_URL, DATABASE_URL_UNPOOLED: '', PORT }, stdio: 'inherit' }));
@@ -51,7 +51,7 @@ try {
   assert.strictEqual((await A.req('checkRoom', { code: '0000' })).ok, false);
   const chk = await A.req('checkRoom', { code });
   assert.ok(chk.ok && chk.gameName === 'Kuis A' && !chk.started);
-  assert.ok((await admin.req('admin:updateRoom', { code, name: 'Kelas A', gameName: 'Kuis Jarkom' })).ok);
+  assert.ok((await admin.req('admin:updateRoom', { code, name: 'Kelas A', gameName: 'Kuis Jarkom', questionSeconds: 20 })).ok);
   assert.strictEqual((await A.req('checkRoom', { code })).gameName, 'Kuis Jarkom');
   assert.notStrictEqual(code, code2);
   const { questions: qs } = await admin.req('admin:watch', { code });
@@ -68,20 +68,36 @@ try {
   assert.strictEqual(q1.mask, mask(qs[0].a));
   assert.strictEqual(q1.players.length, 2);
   assert.strictEqual(q1.gameName, 'Kuis Jarkom');
+  // Semua peserta boleh menjawab; soal selesai lebih cepat karena semua yang online sudah benar.
   const solvedP = A.wait('solved');
-  A.send('answer', { text: 'DOMAIN NAME SYSTEX' });
-  A.send('answer', { text: qs[0].a }); // Ani dan Budi benar hampir bersamaan: tepat satu pemenang
+  A.send('answer', { text: 'DOMAIN NAME SYSTEX' }); // salah: tidak dicatat
+  A.send('answer', { text: qs[0].a });
+  const afterA = await new Promise(r => B.waiters.push({ phase: 'question', resolve: r }));
+  assert.ok(afterA.answered.some(a => a.nrp === '5025211001'), 'Ani tercatat benar, soal belum selesai');
+  A.send('answer', { text: qs[0].a }); // jawaban kedua dari orang yang sama diabaikan
   B.send('answer', { text: qs[0].a.toLowerCase() });
   const solved = await solvedP;
-  assert.ok(['Ani', 'Budi'].includes(solved.lastResult.winner.name));
-  for (let i = 1; i < qs.length; i++) { await B.wait('question'); admin.send('admin:skip', { code }); }
+  const top = solved.lastResult.top;
+  assert.deepStrictEqual(top.map(t => t.name).sort(), ['Ani', 'Budi']);
+  assert.ok(top[0].ms <= top[1].ms && top.every(t => t.points >= 500 && t.points <= 1000));
+  assert.strictEqual(solved.lastResult.correct, 2);
+  // Soal 2: hanya Budi benar, lalu admin mengakhiri soal; soal sisanya diakhiri tanpa jawaban.
+  await B.wait('question');
+  B.send('answer', { text: qs[1].a });
+  await new Promise(r => setTimeout(r, 500));
+  admin.send('admin:skip', { code });
+  for (let i = 2; i < qs.length; i++) { await B.wait('question'); admin.send('admin:skip', { code }); }
   const fin = await B.wait('finished');
   assert.strictEqual(fin.results.length, qs.length);
-  assert.strictEqual(fin.results[0].winner.name, solved.lastResult.winner.name);
-  assert.strictEqual(fin.results[1].winner, null);
+  assert.strictEqual(fin.results[1].top[0].name, 'Budi');
+  assert.strictEqual(fin.results[2].top.length, 0);
+  assert.strictEqual(fin.leaderboard.individuals[0].name, 'Budi', 'Budi benar 2 soal');
+  assert.strictEqual(fin.leaderboard.individuals.length, 2);
+  assert.deepStrictEqual(fin.leaderboard.groups.map(g => g.group), ['4', '3']);
   await new Promise(r => setTimeout(r, 300)); // riwayat disimpan async
   const { history } = await admin.req('admin:watch', { code });
   assert.strictEqual(history.length, 1);
+  assert.strictEqual(history[0].leaderboard.individuals[0].name, 'Budi');
   assert.ok(fin.players.every(p => p.online), 'semua peserta online');
   // Budi putus -> admin (instance lain) melihat Budi offline.
   B.ws.close();
@@ -92,7 +108,7 @@ try {
   await admin.req('admin:deleteRoom', { code: code2 });
   assert.strictEqual((await A.req('join', { code: code2, name: 'X', nrp: '9', group: '1' })).ok, false);
   const { rows } = await db.query('SELECT id FROM schema_migrations ORDER BY id');
-  assert.deepStrictEqual(rows.map(r => r.id), ['001_init.sql', '002_room_game_name.sql']);
+  assert.deepStrictEqual(rows.map(r => r.id), ['001_init.sql', '002_room_game_name.sql', '003_answers_scoring.sql']);
   await db.end();
   console.log('OK');
   done(0);

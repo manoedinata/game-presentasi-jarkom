@@ -78,7 +78,7 @@ const peers = new Map(); // peer -> { code?, nrp?, admin?, watch? }
 const cache = new Map(); // code -> { room, players } untuk room yang punya koneksi di instance ini
 const timers = new Map(); // code -> timeout perpindahan fase
 
-const ROOM_COLS = `code, name, game_name, questions, phase, idx, results,
+const ROOM_COLS = `code, name, game_name, question_seconds, questions, phase, idx, results,
   GREATEST(0, EXTRACT(EPOCH FROM phase_ends_at - now()) * 1000)::int AS ms_left`;
 
 async function load(code) {
@@ -86,15 +86,31 @@ async function load(code) {
   if (!room) { cache.delete(code); clearTimeout(timers.get(code)); return null; }
   const players = await q(`SELECT nrp, name, grp AS "group", coalesce(online_at > now() - interval '${ONLINE_TTL}', false) AS online
     FROM players WHERE room_code = $1 ORDER BY joined_at`, [code]);
-  const entry = { room, players };
+  // Jawaban benar soal yang sedang berjalan / baru selesai, dan leaderboard akhir.
+  const answers = ['question', 'solved'].includes(room.phase)
+    ? await q('SELECT nrp, points FROM answers WHERE room_code = $1 AND idx = $2', [code, room.idx]) : [];
+  const board = room.phase === 'finished' ? await leaderboard(code) : null;
+  const entry = { room, players, answers, board };
   cache.set(code, entry);
   schedule(room);
   return entry;
 }
 
+// Top-3 individu (total poin) dan top-3 kelompok (jumlah poin anggotanya).
+async function leaderboard(code) {
+  const join = 'FROM answers a JOIN players p ON p.room_code = a.room_code AND p.nrp = a.nrp WHERE a.room_code = $1';
+  const [individuals, groups] = await Promise.all([
+    q(`SELECT p.name, p.nrp, p.grp AS "group", sum(a.points)::int AS score, count(*)::int AS correct
+      ${join} GROUP BY p.nrp, p.name, p.grp ORDER BY score DESC, sum(a.ms) LIMIT 3`, [code]),
+    q(`SELECT p.grp AS "group", sum(a.points)::int AS score, count(DISTINCT p.nrp)::int AS members
+      ${join} GROUP BY p.grp ORDER BY score DESC LIMIT 3`, [code]),
+  ]);
+  return { individuals, groups };
+}
+
 const usesRoom = code => [...peers.values()].some(d => d.code === code || d.watch === code);
 
-function snapshot({ room, players }) {
+function snapshot({ room, players, answers, board }) {
   const q = room.questions[room.idx];
   const shown = q && room.phase !== 'countdown';
   return {
@@ -106,8 +122,12 @@ function snapshot({ room, players }) {
     total: room.questions.length,
     question: shown ? q.q : null,
     mask: shown ? mask(q.a) : null, // jawaban asli tidak pernah dikirim ke peserta
+    questionSeconds: room.question_seconds,
+    msLeft: room.phase === 'question' ? room.ms_left : null,
+    answered: answers, // [{ nrp, points }] peserta yang sudah benar di soal ini
     lastResult: room.phase === 'solved' ? room.results.at(-1) : null,
     results: room.phase === 'finished' ? room.results : null,
+    leaderboard: board,
     players,
   };
 }
@@ -129,7 +149,7 @@ function pushRoom(entry) {
 const roomList = () => q(`SELECT r.code, r.name, r.game_name AS "gameName", r.phase, jsonb_array_length(r.questions) AS total, count(p.nrp)::int AS players,
     count(p.nrp) FILTER (WHERE p.online_at > now() - interval '${ONLINE_TTL}')::int AS online
   FROM rooms r LEFT JOIN players p ON p.room_code = r.code GROUP BY r.code ORDER BY r.created_at`);
-const history = code => q(`SELECT id, room_name, results, finished_at FROM game_results
+const history = code => q(`SELECT id, room_name, results, leaderboard, finished_at FROM game_results
   WHERE room_code = $1 ORDER BY finished_at DESC LIMIT 50`, [code]);
 
 let roomsTimer = null;
@@ -170,28 +190,56 @@ async function onNotify(evt) {
 }
 
 // ---------- Perpindahan fase berbasis waktu ----------
+// Alur: countdown (3 dtk) -> question (question_seconds) -> solved (top-3, 6 dtk) -> soal berikutnya / finished.
 // Semua instance yang memegang room menjadwalkan advance(); UPDATE bersyarat memastikan hanya satu yang berhasil.
 function schedule(room) {
   clearTimeout(timers.get(room.code));
-  if (room.phase !== 'countdown' && room.phase !== 'solved') return;
+  if (!['countdown', 'question', 'solved'].includes(room.phase)) return;
   timers.set(room.code, setTimeout(() => advance(room.code).catch(e => console.error('advance gagal:', e.message)), room.ms_left + 50));
 }
 
+const HAS_NEXT = 'idx + 1 < jsonb_array_length(questions)';
+
 async function advance(code) {
-  const [r] = await q(`UPDATE rooms SET
-      phase = CASE WHEN phase = 'countdown' THEN 'question'
-                   WHEN idx + 1 < jsonb_array_length(questions) THEN 'countdown' ELSE 'finished' END,
-      idx = CASE WHEN phase = 'solved' AND idx + 1 < jsonb_array_length(questions) THEN idx + 1 ELSE idx END,
-      phase_ends_at = CASE WHEN phase = 'solved' AND idx + 1 < jsonb_array_length(questions)
-                           THEN now() + interval '3 seconds' END
-    WHERE code = $1 AND phase IN ('countdown', 'solved') AND phase_ends_at <= now()
-    RETURNING code, name, phase, results`, [code]);
-  if (!r) { if (usesRoom(code)) await load(code); return; } // instance lain sudah memindahkan / belum waktunya
+  const due = 'code = $1 AND phase_ends_at <= now()';
+  let rows = await q(`UPDATE rooms SET phase = 'question', phase_ends_at = now() + make_interval(secs => question_seconds)
+    WHERE ${due} AND phase = 'countdown' RETURNING phase`, [code]);
+  if (!rows.length) {
+    // Soal selesai: simpan top-3 tercepat dan jumlah yang benar ke results.
+    rows = await q(`UPDATE rooms SET phase = 'solved', phase_ends_at = now() + interval '6 seconds',
+        results = results || jsonb_build_array(jsonb_build_object(
+          'no', idx + 1, 'q', questions -> idx ->> 'q', 'a', questions -> idx ->> 'a',
+          'correct', (SELECT count(*) FROM answers a WHERE a.room_code = rooms.code AND a.idx = rooms.idx),
+          'players', (SELECT count(*) FROM players p WHERE p.room_code = rooms.code),
+          'top', (SELECT coalesce(jsonb_agg(t ORDER BY t.ms), '[]') FROM (
+            SELECT p.name, p.nrp, p.grp AS "group", a.ms, a.points
+            FROM answers a JOIN players p ON p.room_code = a.room_code AND p.nrp = a.nrp
+            WHERE a.room_code = rooms.code AND a.idx = rooms.idx ORDER BY a.ms LIMIT 3) t)))
+      WHERE ${due} AND phase = 'question' RETURNING phase`, [code]);
+  }
+  if (!rows.length) {
+    rows = await q(`UPDATE rooms SET
+        phase = CASE WHEN ${HAS_NEXT} THEN 'countdown' ELSE 'finished' END,
+        idx = CASE WHEN ${HAS_NEXT} THEN idx + 1 ELSE idx END,
+        phase_ends_at = CASE WHEN ${HAS_NEXT} THEN now() + interval '3 seconds' END
+      WHERE ${due} AND phase = 'solved' RETURNING code, name, phase, results`, [code]);
+  }
+  if (!rows.length) { if (usesRoom(code)) await load(code); return; } // instance lain sudah memindahkan / belum waktunya
+  const r = rows[0];
   if (r.phase === 'finished') {
-    await q('INSERT INTO game_results (room_code, room_name, results) VALUES ($1, $2, $3)', [r.code, r.name, JSON.stringify(r.results)]);
+    await q('INSERT INTO game_results (room_code, room_name, results, leaderboard) VALUES ($1, $2, $3, $4)',
+      [r.code, r.name, JSON.stringify(r.results), JSON.stringify(await leaderboard(code))]);
     await notify({ t: 'history', code });
   }
   await notify({ t: 'room', code });
+}
+
+// Akhiri soal sekarang (waktu dipotong), lalu pindah ke tampilan top-3.
+async function endQuestion(code, idx) {
+  const rows = await q(`UPDATE rooms SET phase_ends_at = now() WHERE code = $1 AND phase = 'question'
+    ${idx === undefined ? '' : 'AND idx = $2'} RETURNING code`, idx === undefined ? [code] : [code, idx]);
+  if (rows.length) await advance(code);
+  return rows.length > 0;
 }
 
 // ---------- Handler pesan ----------
@@ -243,13 +291,21 @@ const handlers = {
     if (!q0 || room.phase !== 'question' || !entry.players.some(p => p.nrp === d.nrp)) return;
     const typed = norm(m.text);
     if (typed === norm(q0.a)) {
-      const me = entry.players.find(p => p.nrp === d.nrp);
-      const result = { no: room.idx + 1, q: q0.q, a: q0.a, winner: me };
-      // Atomik: hanya jawaban benar pertama yang mengubah fase.
-      const won = await q(`UPDATE rooms SET phase = 'solved', phase_ends_at = now() + interval '4 seconds',
-          results = results || jsonb_build_array($3::jsonb)
-        WHERE code = $1 AND phase = 'question' AND idx = $2 RETURNING code`, [room.code, room.idx, JSON.stringify(result)]);
-      if (won.length) return notify({ t: 'room', code: room.code });
+      // Catat jawaban benar (sekali per peserta per soal) selama waktu belum habis.
+      // Poin 1000 (langsung) turun linear sampai 500 (detik terakhir).
+      const saved = await q(`INSERT INTO answers (room_code, idx, nrp, ms, points)
+        SELECT code, idx, $2, t.ms, GREATEST(500, round(1000 - 500.0 * t.ms / (question_seconds * 1000)))::int
+        FROM rooms, LATERAL (SELECT GREATEST(0, EXTRACT(EPOCH FROM now() - (phase_ends_at - make_interval(secs => question_seconds))) * 1000)::int AS ms) t
+        WHERE code = $1 AND phase = 'question' AND idx = $3 AND now() < phase_ends_at
+        ON CONFLICT DO NOTHING RETURNING ms`, [room.code, d.nrp, room.idx]);
+      if (!saved.length) return;
+      // Semua peserta yang online sudah benar -> soal langsung selesai.
+      const [{ remaining }] = await q(`SELECT count(*)::int AS remaining FROM players p
+        WHERE p.room_code = $1 AND p.online_at > now() - interval '${ONLINE_TTL}'
+          AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.room_code = p.room_code AND a.nrp = p.nrp AND a.idx = $2)`,
+        [room.code, room.idx]);
+      if (remaining === 0 && await endQuestion(room.code, room.idx)) return;
+      return notify({ t: 'room', code: room.code });
     }
     // Progress ketik untuk admin, dibatasi maks ~3x/detik per peserta.
     d.filled = typed.length;
@@ -283,8 +339,11 @@ const adminHandlers = {
   async 'admin:updateRoom'(peer, d, m, code) {
     const name = clean(m.name, 60);
     const gameName = clean(m.gameName, 80);
+    const seconds = Math.round(Number(m.questionSeconds));
     if (!name || !gameName) return reply(peer, m, { ok: false, error: 'Nama ruangan dan nama game wajib diisi.' });
-    const rows = await q('UPDATE rooms SET name = $2, game_name = $3 WHERE code = $1 RETURNING code', [code, name, gameName]);
+    if (!(seconds >= 5 && seconds <= 300)) return reply(peer, m, { ok: false, error: 'Waktu per soal harus 5–300 detik.' });
+    const rows = await q('UPDATE rooms SET name = $2, game_name = $3, question_seconds = $4 WHERE code = $1 RETURNING code',
+      [code, name, gameName, seconds]);
     if (!rows.length) return reply(peer, m, { ok: false, error: 'Ruangan tidak ditemukan.' });
     reply(peer, m, { ok: true });
     await notify({ t: 'room', code });
@@ -313,21 +372,19 @@ const adminHandlers = {
     await notify({ t: 'room', code });
   },
   async 'admin:start'(peer, d, m, code) {
+    await q(`DELETE FROM answers a USING rooms r WHERE a.room_code = $1 AND r.code = $1 AND r.phase = 'lobby'`, [code]);
     const rows = await q(`UPDATE rooms SET phase = 'countdown', idx = 0, results = '[]', phase_ends_at = now() + interval '3 seconds'
       WHERE code = $1 AND phase = 'lobby' AND jsonb_array_length(questions) > 0 RETURNING code`, [code]);
     if (rows.length) await notify({ t: 'room', code });
     reply(peer, m, { ok: rows.length > 0 });
   },
+  // Akhiri soal sebelum waktunya (jawaban yang sudah masuk tetap dihitung).
   async 'admin:skip'(peer, d, m, code) {
-    const rows = await q(`UPDATE rooms SET phase = 'solved', phase_ends_at = now() + interval '4 seconds',
-        results = results || jsonb_build_array(jsonb_build_object(
-          'no', idx + 1, 'q', questions -> idx ->> 'q', 'a', questions -> idx ->> 'a', 'winner', NULL))
-      WHERE code = $1 AND phase = 'question' RETURNING code`, [code]);
-    if (rows.length) await notify({ t: 'room', code });
-    reply(peer, m, { ok: rows.length > 0 });
+    reply(peer, m, { ok: await endQuestion(code) });
   },
   async 'admin:reset'(peer, d, m, code) {
     await q(`UPDATE rooms SET phase = 'lobby', idx = -1, results = '[]', phase_ends_at = NULL WHERE code = $1`, [code]);
+    await q('DELETE FROM answers WHERE room_code = $1', [code]);
     if (!m.keepPlayers) {
       await q('DELETE FROM players WHERE room_code = $1', [code]);
       await notify({ t: 'reset', code });

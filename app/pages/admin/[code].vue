@@ -5,7 +5,7 @@ const { store, watch: watchRoom, adminSend, adminRequest } = useGame();
 
 const questions = ref([]);
 const origin = location.origin;
-const info = reactive({ name: '', gameName: '' });
+const info = reactive({ name: '', gameName: '', questionSeconds: 30 });
 const infoMsg = ref('');
 async function saveInfo() {
   const res = await adminRequest('admin:updateRoom', { ...info });
@@ -13,7 +13,7 @@ async function saveInfo() {
 }
 // Isi form saat data room pertama kali datang / ganti room.
 watch(() => store.adminState?.code, () => {
-  if (store.adminState) Object.assign(info, { name: store.adminState.name, gameName: store.adminState.gameName });
+  if (store.adminState) Object.assign(info, { name: store.adminState.name, gameName: store.adminState.gameName, questionSeconds: store.adminState.questionSeconds });
   infoMsg.value = '';
 }, { immediate: true });
 const saveMsg = ref('');
@@ -64,7 +64,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
         </div>
         <div class="row">
           <button :disabled="s.phase !== 'lobby' || !s.total" @click="adminSend('admin:start')">Start Game</button>
-          <button class="secondary" :disabled="s.phase !== 'question'" @click="adminSend('admin:skip')">Lewati soal</button>
+          <button class="secondary" :disabled="s.phase !== 'question'" @click="adminSend('admin:skip')">Akhiri soal sekarang</button>
           <button class="secondary" @click="adminSend('admin:reset', { keepPlayers: true })">Main lagi (peserta tetap)</button>
           <button class="danger" @click="adminSend('admin:reset', { keepPlayers: false })">Reset semua</button>
           <button class="danger" @click="remove">Hapus ruangan</button>
@@ -80,6 +80,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
       <div class="row">
         <label style="flex:1">Nama ruangan <input v-model.trim="info.name" maxlength="60" required></label>
         <label style="flex:1">Nama game (tampil di halaman pemain) <input v-model.trim="info.gameName" maxlength="80" required></label>
+        <label>Waktu per soal (detik) <input v-model.number="info.questionSeconds" type="number" min="5" max="300" required style="width:140px"></label>
       </div>
       <div class="row"><button>Simpan pengaturan</button><span class="muted">{{ infoMsg }}</span></div>
     </form>
@@ -89,17 +90,23 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
       <p class="qnum">Soal {{ s.index + 1 }} dari {{ s.total }}</p>
       <div v-if="s.phase === 'countdown'" class="count"><Countdown :key="s.index" :seconds="3" /></div>
       <template v-else>
+        <div v-if="s.phase === 'question'" class="count small-count"><Countdown :key="s.index" :seconds="Math.ceil(s.msLeft / 1000)" /></div>
         <div class="qtext">{{ s.question }}</div>
+        <p v-if="s.phase === 'question'" class="muted">{{ s.answered.length }} dari {{ s.players.length }} peserta sudah benar</p>
         <div class="mask">{{ s.mask.replace(/_/g, '□') }}</div>
         <SolvedPopup v-if="s.phase === 'solved'" :state="s" />
       </template>
     </div>
-    <SummaryTable v-if="s.phase === 'finished'" :results="s.results" />
+    <template v-if="s.phase === 'finished'">
+      <Leaderboard :board="s.leaderboard" />
+      <SummaryTable :results="s.results" />
+    </template>
 
     <div class="card wide">
       <h2>Peserta ({{ s.players.length }})</h2>
       <PlayerList :players="s.players" class="left" v-slot="{ player }">
-        <div v-if="s.phase === 'question' && boxCount" class="bar"><i :style="{ width: Math.min(100, (store.progress[player.nrp] || 0) / boxCount * 100) + '%' }" /></div>
+        <div v-if="s.answered?.some(a => a.nrp === player.nrp)" class="ok-mark">✓ benar</div>
+        <div v-else-if="s.phase === 'question' && boxCount" class="bar"><i :style="{ width: Math.min(100, (store.progress[player.nrp] || 0) / boxCount * 100) + '%' }" /></div>
         <button v-if="s.phase === 'lobby'" class="secondary small" @click="adminSend('admin:kick', { nrp: player.nrp })">Keluarkan</button>
       </PlayerList>
     </div>
@@ -126,7 +133,8 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
       <h2>Riwayat game ({{ store.roomHistory.length }})</h2>
       <p v-if="!store.roomHistory.length" class="muted" style="margin:0">Belum ada game yang selesai di ruangan ini.</p>
       <details v-for="h in store.roomHistory" :key="h.id">
-        <summary>{{ new Date(h.finished_at).toLocaleString('id-ID') }} · {{ h.results.length }} soal · {{ h.results.filter(r => r.winner).length }} terjawab</summary>
+        <summary>{{ new Date(h.finished_at).toLocaleString('id-ID') }} · {{ h.results.length }} soal</summary>
+        <Leaderboard v-if="h.leaderboard" :board="h.leaderboard" style="margin-top:8px" />
         <SummaryTable :results="h.results" style="margin-top:8px" />
       </details>
     </div>
@@ -139,5 +147,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
 .qrow { display: grid; grid-template-columns: 30px 1fr 1fr auto; gap: 8px; align-items: start; }
 .qrow textarea { resize: vertical; min-height: 44px; }
 .left { justify-content: flex-start; max-width: none; }
+.small-count { font-size: 56px; animation: none; }
+.ok-mark { color: var(--ok); font-weight: 800; font-size: 13px; }
 .small { padding: 2px 8px; font-size: 12px; margin-top: 4px; }
 </style>
