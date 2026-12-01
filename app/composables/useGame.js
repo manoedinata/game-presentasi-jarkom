@@ -7,6 +7,7 @@ const store = reactive({
   joinError: '',
   // Admin
   admin: null, // { urls } setelah login
+  adminPending: false, // sedang login ulang otomatis (sesi tersimpan), form login disembunyikan
   rooms: [],
   watch: null, // kode room yang sedang dikelola
   adminState: null, // snapshot room yang dikelola
@@ -88,6 +89,7 @@ async function checkRoom(code) {
 
 async function adminLogin(pass) {
   const res = await request('admin:login', { pass });
+  store.adminPending = false;
   if (!res.ok) { sessionStorage.removeItem('adminPass'); return false; }
   sessionStorage.setItem('adminPass', pass);
   store.admin = { urls: res.urls };
@@ -113,6 +115,7 @@ export function useGame() {
   if (!ws && import.meta.client) {
     loading = useLoadingIndicator();
     store.me = JSON.parse(localStorage.getItem('me') || 'null');
+    store.adminPending = !!sessionStorage.getItem('adminPass') && isAdminPage();
     connect();
   }
   return { store, send, request, join, checkRoom, adminLogin, watch, adminSend, adminRequest };
