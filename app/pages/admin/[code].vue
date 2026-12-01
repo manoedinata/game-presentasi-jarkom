@@ -1,0 +1,122 @@
+<script setup>
+definePageMeta({ admin: true });
+const route = useRoute();
+const { store, watch, adminSend, adminRequest } = useGame();
+
+const questions = ref([]);
+const saveMsg = ref('');
+const notFound = ref(false);
+
+const setQuestions = list => { questions.value = list.length ? list.map(q => ({ ...q })) : [{ q: '', a: '' }]; };
+async function open() {
+  if (!store.admin) return;
+  notFound.value = !(await watch(route.params.code));
+  setQuestions(store.roomQuestions);
+}
+// Buka room setelah login (atau login ulang otomatis).
+watchEffect(() => { if (store.admin && store.watch !== route.params.code) open(); });
+onUnmounted(() => { store.watch = null; store.adminState = null; });
+
+async function save() {
+  const res = await adminRequest('admin:saveQuestions', { questions: questions.value });
+  saveMsg.value = res.ok ? `Tersimpan: ${res.questions.length} soal.` : res.error;
+  if (res.ok) setQuestions(res.questions);
+}
+function remove() {
+  if (!confirm(`Hapus ruangan ${s.value.name} (${s.value.code})? Semua soal & peserta di ruangan ini hilang.`)) return;
+  adminSend('admin:deleteRoom');
+  navigateTo('/admin');
+}
+
+const s = computed(() => store.adminState);
+const PHASE = { lobby: 'Lobby — menunggu peserta', countdown: 'Hitung mundur', question: 'Soal berjalan', solved: 'Soal selesai', finished: 'Game selesai' };
+const canEdit = computed(() => s.value && ['lobby', 'finished'].includes(s.value.phase));
+const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').length);
+</script>
+
+<template>
+  <AdminLogin v-if="!store.admin" />
+  <section v-else-if="notFound" class="screen">
+    <p>Ruangan tidak ditemukan.</p>
+    <NuxtLink to="/admin"><button>Kembali ke daftar ruangan</button></NuxtLink>
+  </section>
+
+  <div v-else-if="s" class="wrap">
+    <NuxtLink to="/admin" class="muted">← Semua ruangan</NuxtLink>
+    <div class="card wide">
+      <div class="row spread">
+        <div>
+          <div class="muted">{{ s.name }} · kode ruangan</div>
+          <div class="code">{{ s.code }}</div>
+          <div v-if="store.admin.urls.length" class="muted">Peserta buka: {{ store.admin.urls.join('  atau  ') }}</div>
+        </div>
+        <div class="row">
+          <button :disabled="s.phase !== 'lobby' || !s.total" @click="adminSend('admin:start')">Start Game</button>
+          <button class="secondary" :disabled="s.phase !== 'question'" @click="adminSend('admin:skip')">Lewati soal</button>
+          <button class="secondary" @click="adminSend('admin:reset', { keepPlayers: true })">Main lagi (peserta tetap)</button>
+          <button class="danger" @click="adminSend('admin:reset', { keepPlayers: false })">Reset semua</button>
+          <button class="danger" @click="remove">Hapus ruangan</button>
+        </div>
+      </div>
+      <div class="muted">
+        Status: {{ PHASE[s.phase] }} · {{ s.index >= 0 ? `Soal ${s.index + 1}/${s.total}` : `${s.total} soal siap` }}
+      </div>
+    </div>
+
+    <!-- Tampilan langsung (bisa diproyeksikan) -->
+    <div v-if="['countdown', 'question', 'solved'].includes(s.phase)" class="card wide live">
+      <p class="qnum">Soal {{ s.index + 1 }} dari {{ s.total }}</p>
+      <div v-if="s.phase === 'countdown'" class="count"><Countdown :key="s.index" :seconds="3" /></div>
+      <template v-else>
+        <div class="qtext">{{ s.question }}</div>
+        <div class="mask">{{ s.mask.replace(/_/g, '□') }}</div>
+        <SolvedPopup v-if="s.phase === 'solved'" :state="s" />
+      </template>
+    </div>
+    <SummaryTable v-if="s.phase === 'finished'" :results="s.results" />
+
+    <div class="card wide">
+      <h2>Peserta ({{ s.players.length }})</h2>
+      <PlayerList :players="s.players" class="left" v-slot="{ player }">
+        <div v-if="s.phase === 'question' && boxCount" class="bar"><i :style="{ width: Math.min(100, player.filled / boxCount * 100) + '%' }" /></div>
+        <button v-if="s.phase === 'lobby'" class="secondary small" @click="adminSend('admin:kick', { nrp: player.nrp })">Keluarkan</button>
+      </PlayerList>
+    </div>
+
+    <div class="card wide">
+      <div class="row spread">
+        <h2>Soal</h2>
+        <div class="row">
+          <button class="secondary" @click="questions.push({ q: '', a: '' })">+ Tambah soal</button>
+          <button :disabled="!canEdit" @click="save">Simpan soal</button>
+        </div>
+      </div>
+      <p class="muted" style="margin:0">Jawaban berupa satu kalimat. Huruf &amp; angka jadi kotak isian; spasi dan tanda baca jadi pemisah (tidak perlu diketik).</p>
+      <div v-for="(q, i) in questions" :key="i" class="qrow">
+        <b>{{ i + 1 }}.</b>
+        <textarea v-model="q.q" placeholder="Teks soal" />
+        <textarea v-model="q.a" placeholder="Jawaban benar" />
+        <button class="danger" @click="questions.splice(i, 1)">Hapus</button>
+      </div>
+      <p class="muted" style="margin:0">{{ saveMsg }}</p>
+    </div>
+
+    <div class="card wide">
+      <h2>Riwayat game ({{ store.roomHistory.length }})</h2>
+      <p v-if="!store.roomHistory.length" class="muted" style="margin:0">Belum ada game yang selesai di ruangan ini.</p>
+      <details v-for="h in store.roomHistory" :key="h.id">
+        <summary>{{ new Date(h.finished_at).toLocaleString('id-ID') }} · {{ h.results.length }} soal · {{ h.results.filter(r => r.winner).length }} terjawab</summary>
+        <SummaryTable :results="h.results" style="margin-top:8px" />
+      </details>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.live { align-items: center; text-align: center; }
+.mask { font-size: 28px; letter-spacing: 6px; font-weight: 800; }
+.qrow { display: grid; grid-template-columns: 30px 1fr 1fr auto; gap: 8px; align-items: start; }
+.qrow textarea { resize: vertical; min-height: 44px; }
+.left { justify-content: flex-start; max-width: none; }
+.small { padding: 2px 8px; font-size: 12px; margin-top: 4px; }
+</style>

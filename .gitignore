@@ -1,0 +1,6 @@
+node_modules
+.nuxt
+.output
+.env
+rooms.json
+rooms-history.json

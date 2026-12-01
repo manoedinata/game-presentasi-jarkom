@@ -1,0 +1,17 @@
+<script setup>
+const route = useRoute();
+const router = useRouter();
+const { store } = useGame();
+const PHASE_ROUTE = { lobby: '/lobby', countdown: '/countdown', question: '/soal', solved: '/soal', finished: '/rangkuman' };
+
+// Halaman peserta mengikuti fase game dari server.
+watchEffect(() => {
+  if (route.meta.admin) return;
+  const target = !store.me ? '/' : store.state && PHASE_ROUTE[store.state.phase];
+  if (target && route.path !== target) router.replace(target);
+});
+</script>
+
+<template>
+  <NuxtPage />
+</template>

@@ -1,0 +1,68 @@
+:root {
+  --bg: #1d1a33; --panel: #2b2750; --panel2: #38336a; --text: #f4f2ff; --muted: #a9a3d1;
+  --accent: #ffb020; --ok: #2ecc8f; --bad: #ff5c7a; --box: #ffffff; --boxText: #1d1a33;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.hidden { display: none !important; }
+.screen { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; gap: 20px; }
+.card { background: var(--panel); border-radius: 16px; padding: 24px; width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 12px; }
+h1, h2 { margin: 0; }
+label { font-size: 14px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+input, textarea, button { font: inherit; }
+input, textarea { background: var(--bg); color: var(--text); border: 2px solid var(--panel2); border-radius: 10px; padding: 10px 12px; }
+input:focus, textarea:focus { outline: none; border-color: var(--accent); }
+button { background: var(--accent); color: #241a00; border: 0; border-radius: 10px; padding: 10px 18px; font-weight: 700; cursor: pointer; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button.secondary { background: var(--panel2); color: var(--text); }
+button.danger { background: var(--bad); color: #fff; }
+.error { color: var(--bad); min-height: 1.5em; margin: 0; }
+.muted { color: var(--muted); }
+
+/* Lobby avatar */
+.players { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; max-width: 900px; }
+.player { background: var(--panel); border-radius: 14px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; animation: pop .25s ease-out; }
+.player.offline { opacity: .4; }
+.player.me { outline: 2px solid var(--accent); }
+.avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; color: #fff; flex: none; }
+.player small { display: block; color: var(--muted); font-size: 12px; line-height: 1.2; }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } }
+
+/* Countdown */
+.count { font-size: min(40vw, 260px); font-weight: 900; color: var(--accent); line-height: 1; animation: pulse 1s ease-out infinite; }
+@keyframes pulse { from { transform: scale(1.4); opacity: .3; } to { transform: scale(1); opacity: 1; } }
+
+/* Soal */
+.qnum { color: var(--muted); font-weight: 700; }
+.qtext { font-size: clamp(22px, 4vw, 40px); font-weight: 800; text-align: center; max-width: 1000px; }
+.boxes { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 22px; max-width: 1100px; }
+.word { display: flex; gap: 6px; white-space: nowrap; }
+.boxes input { width: 46px; height: 54px; padding: 0; text-align: center; font-size: 26px; font-weight: 800; text-transform: uppercase;
+  background: var(--box); color: var(--boxText); border: 3px solid var(--panel2); border-radius: 8px; caret-color: transparent; }
+.boxes input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,176,32,.35); }
+.boxes .sep { font-size: 26px; font-weight: 800; align-self: center; }
+@media (max-width: 500px) { .boxes input { width: 34px; height: 42px; font-size: 20px; } .word { gap: 4px; } }
+
+/* Pop-up */
+.overlay { position: fixed; inset: 0; background: rgba(10,8,25,.8); display: grid; place-items: center; padding: 24px; z-index: 10; }
+.popup { background: var(--panel); border-radius: 20px; padding: 32px; text-align: center; max-width: 520px; width: 100%; animation: pop .25s ease-out; }
+.popup .winner { font-size: 28px; font-weight: 800; color: var(--ok); }
+.popup .answer { font-size: 20px; letter-spacing: 2px; font-weight: 700; }
+
+/* Rangkuman */
+table { border-collapse: collapse; width: 100%; max-width: 900px; background: var(--panel); border-radius: 12px; overflow: hidden; }
+th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--panel2); vertical-align: top; }
+th { background: var(--panel2); }
+
+/* Progress bar admin */
+.bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; width: 120px; }
+.bar > i { display: block; height: 100%; background: var(--ok); transition: width .15s; }
+
+/* Halaman admin */
+.wrap { max-width: 1100px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.spread { justify-content: space-between; }
+.card.wide { max-width: none; }
+.code { font-size: 48px; font-weight: 900; color: var(--accent); letter-spacing: 6px; }
+details summary { cursor: pointer; padding: 6px 0; }

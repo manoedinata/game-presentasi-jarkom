@@ -1,0 +1,94 @@
+// Satu koneksi WebSocket ke server game, dipakai semua halaman.
+const store = reactive({
+  // Peserta
+  state: null, // snapshot room yang diikuti
+  me: null, // { name, nrp, group, code }
+  joinError: '',
+  // Admin
+  admin: null, // { urls } setelah login
+  rooms: [],
+  watch: null, // kode room yang sedang dikelola
+  adminState: null, // snapshot room yang dikelola
+  roomQuestions: [],
+  roomHistory: [], // riwayat hasil game room yang dikelola
+});
+const pending = new Map();
+let ws = null;
+let seq = 0;
+
+function setMe(me) {
+  store.me = me;
+  if (me) localStorage.setItem('me', JSON.stringify(me));
+  else { localStorage.removeItem('me'); store.state = null; }
+}
+
+const isAdminPage = () => location.pathname.startsWith('/admin');
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/_ws`);
+  ws.onopen = async () => {
+    // Masuk ulang otomatis setelah refresh / putus.
+    if (store.me && !isAdminPage()) join(store.me);
+    const pass = sessionStorage.getItem('adminPass');
+    if (pass && isAdminPage() && await adminLogin(pass) && store.watch) watch(store.watch);
+  };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'state') store.state = m.state;
+    else if (m.type === 'reset') { if (m.clear) setMe(null); }
+    else if (m.type === 'rooms') store.rooms = m.rooms;
+    else if (m.type === 'roomState') { if (m.state.code === store.watch) store.adminState = m.state; }
+    else if (m.type === 'progress') { if (store.adminState) store.adminState.players = m.players; }
+    else if (m.type === 'history') { if (m.code === store.watch) store.roomHistory = m.history; }
+    else if (m.type === 'roomDeleted') { if (m.code === store.watch) store.adminState = null; }
+    else if (m.type === 'reply') { pending.get(m.id)?.(m); pending.delete(m.id); }
+  };
+  ws.onclose = () => setTimeout(connect, 1000);
+}
+
+function send(type, data = {}) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...data, type }));
+}
+
+function request(type, data = {}) {
+  return new Promise(resolve => {
+    const id = ++seq;
+    pending.set(id, resolve);
+    send(type, { ...data, id });
+  });
+}
+
+async function join(data) {
+  const res = await request('join', data);
+  if (res.ok) { store.joinError = ''; setMe({ ...res.me, code: data.code }); }
+  else { store.joinError = res.error; setMe(null); }
+}
+
+async function adminLogin(pass) {
+  const res = await request('admin:login', { pass });
+  if (!res.ok) { sessionStorage.removeItem('adminPass'); return false; }
+  sessionStorage.setItem('adminPass', pass);
+  store.admin = { urls: res.urls };
+  store.rooms = res.rooms;
+  return true;
+}
+
+async function watch(code) {
+  store.watch = code;
+  store.adminState = null;
+  const res = await request('admin:watch', { code });
+  if (res.ok) { store.roomQuestions = res.questions; store.roomHistory = res.history; }
+  return res.ok;
+}
+
+// Perintah admin untuk room yang sedang dikelola.
+const adminSend = (type, data = {}) => send(type, { ...data, code: store.watch });
+const adminRequest = (type, data = {}) => request(type, { code: store.watch, ...data });
+
+export function useGame() {
+  if (!ws && import.meta.client) {
+    store.me = JSON.parse(localStorage.getItem('me') || 'null');
+    connect();
+  }
+  return { store, send, request, join, adminLogin, watch, adminSend, adminRequest };
+}
