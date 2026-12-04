@@ -2,6 +2,12 @@
 const { store, send } = useGame();
 const s = computed(() => store.state);
 const answered = computed(() => s.value?.answered?.some(a => a.nrp === store.me?.nrp));
+const text = ref('');
+const full = computed(() => text.value.length > 0 && !text.value.includes(' '));
+watch(() => s.value?.index, () => { text.value = ''; });
+const onType = t => { text.value = t; send('answer', { text: t }); };
+// Satu kesempatan: hanya terkirim bila semua kotak terisi.
+const submit = () => { if (full.value && !answered.value && s.value.phase === 'question') send('submit', { text: text.value }); };
 </script>
 
 <template>
@@ -13,10 +19,13 @@ const answered = computed(() => s.value?.answered?.some(a => a.nrp === store.me?
     </div>
     <div class="qtext">{{ s.question }}</div>
     <LetterBoxes :key="s.index" :mask="s.mask" :disabled="s.phase !== 'question' || answered"
-      @type="text => send('answer', { text })" />
-    <p v-if="answered" class="done">Benar! Menunggu peserta lain atau waktu habis…</p>
-    <p v-else class="muted">Ketik jawabannya sebelum waktu habis. Makin cepat, makin besar poinnya!</p>
-    <p class="muted">{{ s.answered.length }} dari {{ s.players.length }} peserta sudah benar</p>
+      @type="onType" @submit="submit" />
+    <p v-if="answered" class="done">Jawaban terkirim! Menunggu peserta lain atau waktu habis…</p>
+    <template v-else-if="s.phase === 'question'">
+      <button :disabled="!full" @click="submit">Kirim jawaban</button>
+      <p class="muted">Hanya satu kesempatan. Makin cepat benar, makin besar poinnya!</p>
+    </template>
+    <p class="muted">{{ s.answered.length }} dari {{ s.players.length }} peserta sudah menjawab</p>
     <div v-if="s.phase === 'solved'" class="overlay"><SolvedPopup :state="s" /></div>
   </section>
 </template>

@@ -53,12 +53,12 @@ useHead({ title: () => (s.value ? `Layar · ${s.value.gameName}` : 'Layar') });
               <span v-for="(c, j) in w" :key="j" :class="c === '_' ? 'cell' : 'sep'">{{ c === '_' ? '' : c }}</span>
             </div>
           </div>
-          <p class="answered">{{ s.answered.length }} / {{ s.players.length }} peserta sudah benar</p>
+          <p class="answered">{{ s.answered.length }} / {{ s.players.length }} peserta sudah menjawab</p>
         </template>
         <template v-else>
           <div class="qtext">{{ s.question }}</div>
           <p class="reveal">Jawaban: <b>{{ s.lastResult.a }}</b></p>
-          <p class="muted">{{ s.lastResult.correct }} dari {{ s.lastResult.players }} peserta menjawab benar</p>
+          <p class="muted">{{ s.lastResult.correct }} benar dari {{ s.lastResult.answered ?? s.lastResult.correct }} yang menjawab ({{ s.lastResult.players }} peserta)</p>
           <h2>Tercepat di soal ini</h2>
           <TopList :items="s.lastResult.top" />
         </template>

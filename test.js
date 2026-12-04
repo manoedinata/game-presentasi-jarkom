@@ -68,24 +68,29 @@ try {
   assert.strictEqual(q1.mask, mask(qs[0].a));
   assert.strictEqual(q1.players.length, 2);
   assert.strictEqual(q1.gameName, 'Kuis Jarkom');
-  // Semua peserta boleh menjawab; soal selesai lebih cepat karena semua yang online sudah benar.
+  // Satu kesempatan per soal; soal selesai lebih cepat karena semua yang online sudah menjawab.
   const solvedP = A.wait('solved');
-  A.send('answer', { text: 'DOMAIN NAME SYSTEX' }); // salah: tidak dicatat
-  A.send('answer', { text: qs[0].a });
+  A.send('answer', { text: 'DOMAIN' }); // progress ketik saja, bukan jawaban
+  A.send('submit', { text: 'DOMAIN' }); // kotak belum penuh: diabaikan
+  A.send('submit', { text: qs[0].a });
   const afterA = await new Promise(r => B.waiters.push({ phase: 'question', resolve: r }));
-  assert.ok(afterA.answered.some(a => a.nrp === '5025211001'), 'Ani tercatat benar, soal belum selesai');
-  A.send('answer', { text: qs[0].a }); // jawaban kedua dari orang yang sama diabaikan
-  B.send('answer', { text: qs[0].a.toLowerCase() });
+  assert.deepStrictEqual(afterA.answered, [{ nrp: '5025211001' }], 'Ani tercatat menjawab, benar/salah belum dibuka');
+  A.send('submit', { text: qs[0].a }); // kesempatan kedua diabaikan
+  B.send('submit', { text: qs[0].a.toLowerCase() });
   const solved = await solvedP;
   const top = solved.lastResult.top;
   assert.deepStrictEqual(top.map(t => t.name).sort(), ['Ani', 'Budi']);
   assert.ok(top[0].ms <= top[1].ms && top.every(t => t.points >= 500 && t.points <= 1000));
   assert.strictEqual(solved.lastResult.correct, 2);
-  // Soal 2: hanya Budi benar, lalu admin mengakhiri soal; soal sisanya diakhiri tanpa jawaban.
+  // Soal 2: Budi benar, Ani salah -> keduanya sudah menjawab, soal selesai tanpa admin.
   await B.wait('question');
-  B.send('answer', { text: qs[1].a });
-  await new Promise(r => setTimeout(r, 500));
-  admin.send('admin:skip', { code });
+  const solved2P = B.wait('solved');
+  B.send('submit', { text: qs[1].a });
+  A.send('submit', { text: 'X'.repeat(norm(qs[1].a).length) });
+  const solved2 = await solved2P;
+  assert.strictEqual(solved2.lastResult.correct, 1);
+  assert.strictEqual(solved2.lastResult.answered, 2);
+  assert.strictEqual(solved2.answered.find(a => a.nrp === '5025211001').points, 0);
   for (let i = 2; i < qs.length; i++) { await B.wait('question'); admin.send('admin:skip', { code }); }
   const fin = await B.wait('finished');
   assert.strictEqual(fin.results.length, qs.length);
@@ -108,7 +113,7 @@ try {
   await admin.req('admin:deleteRoom', { code: code2 });
   assert.strictEqual((await A.req('join', { code: code2, name: 'X', nrp: '9', group: '1' })).ok, false);
   const { rows } = await db.query('SELECT id FROM schema_migrations ORDER BY id');
-  assert.deepStrictEqual(rows.map(r => r.id), ['001_init.sql', '002_room_game_name.sql', '003_answers_scoring.sql']);
+  assert.deepStrictEqual(rows.map(r => r.id), ['001_init.sql', '002_room_game_name.sql', '003_answers_scoring.sql', '004_answer_once.sql']);
   await db.end();
   console.log('OK');
   done(0);

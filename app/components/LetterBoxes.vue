@@ -2,7 +2,7 @@
 // Kotak per huruf ala TTS. '_' di mask = kotak isian, karakter lain = pemisah.
 
 const props = defineProps({ mask: { type: String, required: true }, disabled: Boolean });
-const emit = defineEmits(['type']);
+const emit = defineEmits(['type', 'submit']);
 
 const words = computed(() => {
   let idx = 0;
@@ -23,7 +23,8 @@ function onInput(i, e) {
   send();
 }
 function onKeydown(i, e) {
-  if (e.key === 'Backspace' && !values.value[i] && i > 0) { e.preventDefault(); values.value[i - 1] = ''; focus(i - 1); send(); }
+  if (e.key === 'Enter') { e.preventDefault(); emit('submit'); }
+  else if (e.key === 'Backspace' && !values.value[i] && i > 0) { e.preventDefault(); values.value[i - 1] = ''; focus(i - 1); send(); }
   else if (e.key === 'ArrowLeft') focus(i - 1);
   else if (e.key === 'ArrowRight') focus(i + 1);
 }

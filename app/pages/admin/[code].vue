@@ -93,7 +93,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
       <template v-else>
         <div v-if="s.phase === 'question'" class="count small-count"><Countdown :key="s.index" :seconds="Math.ceil(s.msLeft / 1000)" /></div>
         <div class="qtext">{{ s.question }}</div>
-        <p v-if="s.phase === 'question'" class="muted">{{ s.answered.length }} dari {{ s.players.length }} peserta sudah benar</p>
+        <p v-if="s.phase === 'question'" class="muted">{{ s.answered.length }} dari {{ s.players.length }} peserta sudah menjawab</p>
         <div class="mask">{{ s.mask.replace(/_/g, '□') }}</div>
         <SolvedPopup v-if="s.phase === 'solved'" :state="s" />
       </template>
@@ -106,7 +106,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
     <div class="card wide">
       <h2>Peserta ({{ s.players.length }})</h2>
       <PlayerList :players="s.players" class="left" v-slot="{ player }">
-        <div v-if="s.answered?.some(a => a.nrp === player.nrp)" class="ok-mark">✓ benar</div>
+        <div v-if="s.answered?.some(a => a.nrp === player.nrp)" class="ok-mark">✓ sudah menjawab</div>
         <div v-else-if="s.phase === 'question' && boxCount" class="bar"><i :style="{ width: Math.min(100, (store.progress[player.nrp] || 0) / boxCount * 100) + '%' }" /></div>
         <button v-if="s.phase === 'lobby'" class="secondary small" @click="adminSend('admin:kick', { nrp: player.nrp })">Keluarkan</button>
       </PlayerList>
