@@ -67,6 +67,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
           <button class="secondary" :disabled="s.phase !== 'question'" @click="adminSend('admin:skip')">Akhiri soal sekarang</button>
           <button class="secondary" @click="adminSend('admin:reset', { keepPlayers: true })">Main lagi (peserta tetap)</button>
           <button class="danger" @click="adminSend('admin:reset', { keepPlayers: false })">Reset semua</button>
+          <NuxtLink :to="`/layar/${s.code}`" target="_blank"><button class="secondary">Buka layar presentasi</button></NuxtLink>
           <button class="danger" @click="remove">Hapus ruangan</button>
         </div>
       </div>

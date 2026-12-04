@@ -89,7 +89,8 @@ async function load(code) {
   // Jawaban benar soal yang sedang berjalan / baru selesai, dan leaderboard akhir.
   const answers = ['question', 'solved'].includes(room.phase)
     ? await q('SELECT nrp, points FROM answers WHERE room_code = $1 AND idx = $2', [code, room.idx]) : [];
-  const board = room.phase === 'finished' ? await leaderboard(code) : null;
+  // Klasemen berjalan (untuk layar presentasi); top-3 diambil darinya saat game selesai.
+  const board = room.phase === 'lobby' ? null : await leaderboard(code, 10);
   const entry = { room, players, answers, board };
   cache.set(code, entry);
   schedule(room);
@@ -97,13 +98,13 @@ async function load(code) {
 }
 
 // Top-3 individu (total poin) dan top-3 kelompok (jumlah poin anggotanya).
-async function leaderboard(code) {
+async function leaderboard(code, limit = 3) {
   const join = 'FROM answers a JOIN players p ON p.room_code = a.room_code AND p.nrp = a.nrp WHERE a.room_code = $1';
   const [individuals, groups] = await Promise.all([
     q(`SELECT p.name, p.nrp, p.grp AS "group", sum(a.points)::int AS score, count(*)::int AS correct
-      ${join} GROUP BY p.nrp, p.name, p.grp ORDER BY score DESC, sum(a.ms) LIMIT 3`, [code]),
+      ${join} GROUP BY p.nrp, p.name, p.grp ORDER BY score DESC, sum(a.ms) LIMIT $2`, [code, limit]),
     q(`SELECT p.grp AS "group", sum(a.points)::int AS score, count(DISTINCT p.nrp)::int AS members
-      ${join} GROUP BY p.grp ORDER BY score DESC LIMIT 3`, [code]),
+      ${join} GROUP BY p.grp ORDER BY score DESC LIMIT $2`, [code, limit]),
   ]);
   return { individuals, groups };
 }
@@ -127,7 +128,8 @@ function snapshot({ room, players, answers, board }) {
     answered: answers, // [{ nrp, points }] peserta yang sudah benar di soal ini
     lastResult: room.phase === 'solved' ? room.results.at(-1) : null,
     results: room.phase === 'finished' ? room.results : null,
-    leaderboard: board,
+    leaderboard: room.phase === 'finished' ? { individuals: board.individuals.slice(0, 3), groups: board.groups.slice(0, 3) } : null,
+    standings: board,
     players,
   };
 }

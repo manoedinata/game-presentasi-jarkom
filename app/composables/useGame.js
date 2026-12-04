@@ -28,7 +28,7 @@ function setMe(me) {
   else { localStorage.removeItem('me'); store.state = null; }
 }
 
-const isAdminPage = () => location.pathname.startsWith('/admin');
+const isAdminPage = () => /^\/(admin|layar)\b/.test(location.pathname);
 
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/_ws`);
