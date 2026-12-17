@@ -3,7 +3,7 @@
 // tiap instance hanya memegang koneksi WebSocket miliknya dan saling kabar lewat LISTEN/NOTIFY.
 import os from 'node:os';
 import pg from 'pg';
-import { norm, mask } from './answer.js';
+import { norm, mask, grades } from './answer.js';
 import { migrate } from './migrate.js';
 import template from '../../questions.json'; // soal awal untuk room baru
 
@@ -400,6 +400,14 @@ const adminHandlers = {
     }
     await notify({ t: 'room', code });
     reply(peer, m, { ok: true });
+  },
+  // Semua peserta + nilai untuk diunduh admin (peserta tanpa jawaban ikut, poin 0).
+  async 'admin:scores'(peer, d, m, code) {
+    const rows = await q(`SELECT p.nrp, p.name, p.grp AS "group", coalesce(sum(a.points), 0)::int AS score
+      FROM players p LEFT JOIN answers a ON a.room_code = p.room_code AND a.nrp = p.nrp
+      WHERE p.room_code = $1 GROUP BY p.nrp, p.name, p.grp
+      ORDER BY score DESC, coalesce(sum(a.ms), 2147483647), p.name`, [code]);
+    reply(peer, m, { ok: true, rows: grades(rows) });
   },
   async 'admin:kick'(peer, d, m, code) {
     await q('DELETE FROM players WHERE room_code = $1 AND nrp = $2', [code, String(m.nrp)]);

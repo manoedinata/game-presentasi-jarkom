@@ -5,10 +5,11 @@
 import assert from 'node:assert';
 import { spawn } from 'node:child_process';
 import pg from 'pg';
-import { norm, mask } from './server/utils/answer.js';
+import { norm, mask, grades } from './server/utils/answer.js';
 
 assert.strictEqual(norm('Domain Name-System!'), 'DOMAINNAMESYSTEM');
 assert.strictEqual(mask('Ab c-1'), '__ _-_');
+assert.deepStrictEqual(grades([5, 4, 3, 2000, 1000, 0].map(score => ({ score }))).map(r => r.nilai), [100, 100, 100, 95, 93, 90]);
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL || 'postgres://postgres:test@localhost:55432/postgres';
 const db = new pg.Client({ connectionString: DATABASE_URL });

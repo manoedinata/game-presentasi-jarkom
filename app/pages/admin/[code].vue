@@ -40,6 +40,23 @@ function remove() {
   navigateTo('/admin');
 }
 
+// Rekap nilai CSV: Kelompok, No (urut dalam kelompok), NRP, Nama, Angkatan (dari digit ke-5/6 NRP), Nilai.
+async function downloadScores() {
+  const res = await adminRequest('admin:scores');
+  if (!res.ok) return;
+  const rows = res.rows.sort((a, b) => a.group.localeCompare(b.group, 'id', { numeric: true }) || a.name.localeCompare(b.name, 'id'));
+  const no = {};
+  const cell = v => `"${String(v).replace(/"/g, '""')}"`;
+  const csv = [['Kelompok', 'No', 'NRP', 'Nama Mahasiswa', 'Angkatan', 'Nilai'],
+    ...rows.map(r => [r.group, no[r.group] = (no[r.group] || 0) + 1, r.nrp, r.name, /^\d{10}$/.test(r.nrp) ? '20' + r.nrp.slice(4, 6) : '', r.nilai])]
+    .map(r => r.map(cell).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' }));
+  a.download = `nilai-${s.value.name}-${s.value.code}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 const s = computed(() => store.adminState);
 const PHASE = { lobby: 'Lobby — menunggu peserta', countdown: 'Hitung mundur', question: 'Soal berjalan', solved: 'Soal selesai', finished: 'Game selesai' };
 const canEdit = computed(() => s.value && ['lobby', 'finished'].includes(s.value.phase));
@@ -68,6 +85,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
           <button class="secondary" @click="adminSend('admin:reset', { keepPlayers: true })">Main lagi (peserta tetap)</button>
           <button class="danger" @click="adminSend('admin:reset', { keepPlayers: false })">Reset semua</button>
           <NuxtLink :to="`/layar/${s.code}`" target="_blank"><button class="secondary">Buka layar presentasi</button></NuxtLink>
+          <button class="secondary" :disabled="!s.players.length" @click="downloadScores">Unduh nilai (CSV)</button>
           <button class="danger" @click="remove">Hapus ruangan</button>
         </div>
       </div>
