@@ -40,21 +40,33 @@ function remove() {
   navigateTo('/admin');
 }
 
-// Rekap nilai CSV: Kelompok, No (urut dalam kelompok), NRP, Nama, Angkatan (dari digit ke-5/6 NRP), Nilai.
+// Rekap nilai xlsx: Kelompok (sel digabung), No (urut dalam kelompok), NRP, Nama, Angkatan (dari digit ke-5/6 NRP), Nilai.
 async function downloadScores() {
   const res = await adminRequest('admin:scores');
   if (!res.ok) return;
+  const { default: writeXlsxFile } = await import('write-excel-file/browser');
   const rows = res.rows.sort((a, b) => a.group.localeCompare(b.group, 'id', { numeric: true }) || a.name.localeCompare(b.name, 'id'));
-  const no = {};
-  const cell = v => `"${String(v).replace(/"/g, '""')}"`;
-  const csv = [['Kelompok', 'No', 'NRP', 'Nama Mahasiswa', 'Angkatan', 'Nilai'],
-    ...rows.map(r => [r.group, no[r.group] = (no[r.group] || 0) + 1, r.nrp, r.name, /^\d{10}$/.test(r.nrp) ? '20' + r.nrp.slice(4, 6) : '', r.nilai])]
-    .map(r => r.map(cell).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' }));
-  a.download = `nilai-${s.value.name}-${s.value.code}.csv`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  const border = { borderStyle: 'thin', borderColor: '#999999' };
+  const head = ['Kelompok', 'No', 'NRP', 'Nama Mahasiswa', 'Angkatan', 'Nilai']
+    .map(value => ({ value, ...border, fontWeight: 'bold', textColor: '#FFFFFF', backgroundColor: '#1F4E66', align: 'center' }));
+  let no = 0;
+  const body = rows.map((r, i) => {
+    const first = i === 0 || rows[i - 1].group !== r.group;
+    no = first ? 1 : no + 1;
+    const size = rows.filter(x => x.group === r.group).length;
+    return [
+      first ? { value: r.group, rowSpan: size, align: 'center', alignVertical: 'bottom', fontWeight: 'bold', ...border } : null,
+      { value: no, align: 'center', ...border },
+      { value: r.nrp, align: 'center', ...border },
+      { value: r.name, ...border },
+      { value: /^\d{10}$/.test(r.nrp) ? 2000 + Number(r.nrp.slice(4, 6)) : '', align: 'center', ...border },
+      { value: r.nilai, ...border },
+    ];
+  });
+  await writeXlsxFile([head, ...body], {
+    sheet: 'Sheet1', stickyRowsCount: 1,
+    columns: [{ width: 11 }, { width: 6 }, { width: 14 }, { width: 34 }, { width: 10 }, { width: 8 }],
+  }).toFile(`nilai-${s.value.name}-${s.value.code}.xlsx`);
 }
 
 const s = computed(() => store.adminState);
@@ -85,7 +97,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
           <button class="secondary" @click="adminSend('admin:reset', { keepPlayers: true })">Main lagi (peserta tetap)</button>
           <button class="danger" @click="adminSend('admin:reset', { keepPlayers: false })">Reset semua</button>
           <NuxtLink :to="`/layar/${s.code}`" target="_blank"><button class="secondary">Buka layar presentasi</button></NuxtLink>
-          <button class="secondary" :disabled="!s.players.length" @click="downloadScores">Unduh nilai (CSV)</button>
+          <button class="secondary" :disabled="!s.players.length" @click="downloadScores">Unduh nilai (xlsx)</button>
           <button class="danger" @click="remove">Hapus ruangan</button>
         </div>
       </div>
