@@ -109,6 +109,12 @@ async function leaderboard(code, limit = 3) {
   return { individuals, groups };
 }
 
+// Semua peserta + nilai rekap (peserta tanpa jawaban ikut, poin 0), urut seperti leaderboard.
+const scores = async code => grades(await q(`SELECT p.nrp, p.name, p.grp AS "group", coalesce(sum(a.points), 0)::int AS score
+  FROM players p LEFT JOIN answers a ON a.room_code = p.room_code AND a.nrp = p.nrp
+  WHERE p.room_code = $1 GROUP BY p.nrp, p.name, p.grp
+  ORDER BY score DESC, coalesce(sum(a.ms), 2147483647), p.name`, [code]));
+
 const usesRoom = code => [...peers.values()].some(d => d.code === code || d.watch === code);
 
 function snapshot({ room, players, answers, board }) {
@@ -152,7 +158,7 @@ function pushRoom(entry) {
 const roomList = () => q(`SELECT r.code, r.name, r.game_name AS "gameName", r.phase, jsonb_array_length(r.questions) AS total, count(p.nrp)::int AS players,
     count(p.nrp) FILTER (WHERE p.online_at > now() - interval '${ONLINE_TTL}')::int AS online
   FROM rooms r LEFT JOIN players p ON p.room_code = r.code GROUP BY r.code ORDER BY r.created_at`);
-const history = code => q(`SELECT id, room_name, results, leaderboard, finished_at FROM game_results
+const history = code => q(`SELECT id, room_name, results, leaderboard, scores, finished_at FROM game_results
   WHERE room_code = $1 ORDER BY finished_at DESC LIMIT 50`, [code]);
 
 let roomsTimer = null;
@@ -231,8 +237,8 @@ async function advance(code) {
   if (!rows.length) { if (usesRoom(code)) await load(code); return; } // instance lain sudah memindahkan / belum waktunya
   const r = rows[0];
   if (r.phase === 'finished') {
-    await q('INSERT INTO game_results (room_code, room_name, results, leaderboard) VALUES ($1, $2, $3, $4)',
-      [r.code, r.name, JSON.stringify(r.results), JSON.stringify(await leaderboard(code))]);
+    await q('INSERT INTO game_results (room_code, room_name, results, leaderboard, scores) VALUES ($1, $2, $3, $4, $5)',
+      [r.code, r.name, JSON.stringify(r.results), JSON.stringify(await leaderboard(code)), JSON.stringify(await scores(code))]);
     await notify({ t: 'history', code });
   }
   await notify({ t: 'room', code });
@@ -401,13 +407,8 @@ const adminHandlers = {
     await notify({ t: 'room', code });
     reply(peer, m, { ok: true });
   },
-  // Semua peserta + nilai untuk diunduh admin (peserta tanpa jawaban ikut, poin 0).
   async 'admin:scores'(peer, d, m, code) {
-    const rows = await q(`SELECT p.nrp, p.name, p.grp AS "group", coalesce(sum(a.points), 0)::int AS score
-      FROM players p LEFT JOIN answers a ON a.room_code = p.room_code AND a.nrp = p.nrp
-      WHERE p.room_code = $1 GROUP BY p.nrp, p.name, p.grp
-      ORDER BY score DESC, coalesce(sum(a.ms), 2147483647), p.name`, [code]);
-    reply(peer, m, { ok: true, rows: grades(rows) });
+    reply(peer, m, { ok: true, rows: await scores(code) });
   },
   async 'admin:kick'(peer, d, m, code) {
     await q('DELETE FROM players WHERE room_code = $1 AND nrp = $2', [code, String(m.nrp)]);

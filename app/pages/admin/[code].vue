@@ -41,11 +41,9 @@ function remove() {
 }
 
 // Rekap nilai xlsx: Kelompok (sel digabung), No (urut dalam kelompok), NRP, Nama, Angkatan (dari digit ke-5/6 NRP), Nilai.
-async function downloadScores() {
-  const res = await adminRequest('admin:scores');
-  if (!res.ok) return;
+async function downloadScores(list, label) {
   const { default: writeXlsxFile } = await import('write-excel-file/browser');
-  const rows = res.rows.sort((a, b) => a.group.localeCompare(b.group, 'id', { numeric: true }) || a.name.localeCompare(b.name, 'id'));
+  const rows = [...list].sort((a, b) => a.group.localeCompare(b.group, 'id', { numeric: true }) || a.name.localeCompare(b.name, 'id'));
   const border = { borderStyle: 'thin', borderColor: '#999999' };
   const head = ['Kelompok', 'No', 'NRP', 'Nama Mahasiswa', 'Angkatan', 'Nilai']
     .map(value => ({ value, ...border, fontWeight: 'bold', textColor: '#FFFFFF', backgroundColor: '#1F4E66', align: 'center' }));
@@ -66,8 +64,14 @@ async function downloadScores() {
   await writeXlsxFile([head, ...body], {
     sheet: 'Sheet1', stickyRowsCount: 1,
     columns: [{ width: 11 }, { width: 6 }, { width: 14 }, { width: 34 }, { width: 10 }, { width: 8 }],
-  }).toFile(`nilai-${s.value.name}-${s.value.code}.xlsx`);
+  }).toFile(`nilai-${s.value.name}-${s.value.code}-${label}.xlsx`);
 }
+async function downloadCurrent() {
+  const res = await adminRequest('admin:scores');
+  if (res.ok) await downloadScores(res.rows, 'sekarang');
+}
+const fmtDate = d => new Date(d).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+const fileDate = d => new Date(d).toLocaleString('sv-SE').slice(0, 16).replace(/[ :]/g, '-');
 
 const s = computed(() => store.adminState);
 const PHASE = { lobby: 'Lobby — menunggu peserta', countdown: 'Hitung mundur', question: 'Soal berjalan', solved: 'Soal selesai', finished: 'Game selesai' };
@@ -97,7 +101,7 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
           <button class="secondary" @click="adminSend('admin:reset', { keepPlayers: true })">Main lagi (peserta tetap)</button>
           <button class="danger" @click="adminSend('admin:reset', { keepPlayers: false })">Reset semua</button>
           <NuxtLink :to="`/layar/${s.code}`" target="_blank"><button class="secondary">Buka layar presentasi</button></NuxtLink>
-          <button class="secondary" :disabled="!s.players.length" @click="downloadScores">Unduh nilai (xlsx)</button>
+          <button class="secondary" :disabled="!s.players.length" @click="downloadCurrent">Unduh nilai (xlsx)</button>
           <button class="danger" @click="remove">Hapus ruangan</button>
         </div>
       </div>
@@ -163,10 +167,24 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
     <div class="card wide">
       <h2>Riwayat game ({{ store.roomHistory.length }})</h2>
       <p v-if="!store.roomHistory.length" class="muted" style="margin:0">Belum ada game yang selesai di ruangan ini.</p>
-      <details v-for="h in store.roomHistory" :key="h.id">
-        <summary>{{ new Date(h.finished_at).toLocaleString('id-ID') }} · {{ h.results.length }} soal</summary>
-        <Leaderboard v-if="h.leaderboard" :board="h.leaderboard" style="margin-top:8px" />
-        <SummaryTable :results="h.results" style="margin-top:8px" />
+      <details v-for="(h, i) in store.roomHistory" :key="h.id" class="hist">
+        <summary>
+          <span class="hist-no">#{{ store.roomHistory.length - i }}</span>
+          <span class="hist-main">
+            <b>{{ fmtDate(h.finished_at) }}</b>
+            <span class="muted">
+              {{ h.results.length }} soal<template v-if="h.scores"> · {{ h.scores.length }} peserta</template>
+              <template v-if="h.leaderboard?.individuals?.[0]"> · Juara: {{ h.leaderboard.individuals[0].name }}</template>
+            </span>
+          </span>
+          <button class="secondary small-btn" :disabled="!h.scores?.length"
+            :title="h.scores ? '' : 'Game lama: nilai per peserta belum tersimpan'"
+            @click.prevent="downloadScores(h.scores, fileDate(h.finished_at))">Unduh nilai (xlsx)</button>
+        </summary>
+        <div class="hist-body">
+          <Leaderboard v-if="h.leaderboard" :board="h.leaderboard" />
+          <SummaryTable :results="h.results" />
+        </div>
       </details>
     </div>
   </div>
@@ -179,6 +197,18 @@ const boxCount = computed(() => (s.value?.mask || '').replace(/[^_]/g, '').lengt
 .qrow textarea { resize: vertical; min-height: 44px; }
 .left { justify-content: flex-start; max-width: none; }
 .small-count { font-size: 56px; animation: none; }
+.hist { background: var(--bg); border-radius: 12px; }
+.hist[open] { outline: 2px solid var(--panel2); }
+.hist summary { display: flex; align-items: center; gap: 14px; padding: 12px 16px; list-style: none; }
+.hist summary::-webkit-details-marker { display: none; }
+.hist summary:hover { background: var(--panel2); border-radius: 12px; }
+.hist-no { font-weight: 900; color: var(--accent); min-width: 36px; }
+.hist-main { flex: 1; display: flex; flex-direction: column; line-height: 1.3; }
+.hist-main .muted { font-size: 14px; }
+.hist summary::after { content: '▾'; color: var(--muted); transition: transform .15s; }
+.hist[open] summary::after { transform: rotate(180deg); }
+.hist-body { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 4px 16px 16px; }
+.small-btn { padding: 6px 12px; font-size: 14px; }
 .ok-mark { color: var(--ok); font-weight: 800; font-size: 13px; }
 .small { padding: 2px 8px; font-size: 12px; margin-top: 4px; }
 </style>
